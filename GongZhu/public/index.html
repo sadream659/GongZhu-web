@@ -1,0 +1,27 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="一副牌，四个座位。用房间号和朋友一起玩拱猪。">
+  <title>拱猪牌桌</title>
+  <link rel="stylesheet" href="/style.css">
+</head>
+<body>
+  <div id="app"></div>
+  <p class="toast" id="notice" role="status" hidden></p>
+  <dialog id="rules">
+    <h2>玩法</h2>
+    <ul>
+      <li>使用一副 52 张牌，每人 13 张。等所有人抽完后，依次决定是否亮 ♥A、♠Q、♦J、♣10。亮牌使对应分值或效果翻倍。</li>
+      <li>庄家首出，有首出花色就必须跟。同花色最大者拿牌并领下一轮。下局由拿到黑桃 Q 的人坐庄。</li>
+      <li>黑桃 Q 为 −100，方块 J 为 +100。红桃 A、K、Q、J 分别为 −50、−40、−30、−20。红桃 5 至 10 各 −10，2 至 4 为 0。</li>
+      <li>只收梅花 10 时加 50，否则总分乘二。集齐红桃时红桃分转正。再集齐猪、羊和变压器时，大满贯的猪分也转正。</li>
+      <li>明伙伴南北一队、东西一队。暗伙伴由庄家叫牌，持有者是搭档，叫出的牌打出时公开。两人的个人分相加，分别记入累计分。</li>
+      <li>打完一局再记分，任一方累计降至 −500 分或更低时判负。</li>
+    </ul>
+    <form method="dialog"><button class="primary">回到牌桌</button></form>
+  </dialog>
+  <script type="module" src="/app.js"></script>
+</body>
+</html>

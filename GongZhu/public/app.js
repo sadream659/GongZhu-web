@@ -1,0 +1,271 @@
+const app = document.querySelector("#app");
+const notice = document.querySelector("#notice");
+const seats = ["南家", "东家", "北家", "西家"];
+const names = {solo:"个人赛", open:"明伙伴", dark:"暗伙伴"};
+const modes = {solo:"四个座位各自计分。", open:"南北一队，东西一队。", dark:"庄家叫一张牌，持有者成为暗伙伴。"};
+const suits = ["♠","♥","♦","♣"];
+const ranks = ["2","3","4","5","6","7","8","9","10","J","Q","K","A"];
+const specials = [10,25,35,47];
+const sideRows = {4:[-1,1],5:[-1,1],6:[-1,0,1],7:[-1,0,1],8:[-1,0,1],9:[-1,-.33,.33,1],10:[-1,-.33,.33,1]};
+const centerRows = {2:[-.9,.9],3:[-.95,0,.95],5:[0],7:[-.5],8:[-.5,.5],9:[0],10:[-.66,.66]};
+const face = card => suits[Math.floor(card / 13)] + ranks[card % 13];
+const points = value => value > 0 ? "+" + value : String(value).replace("-", "−");
+let room = null;
+let token = "";
+let mode = "solo";
+let roomInput = location.hash.slice(1).toUpperCase().replace(/[^A-Z0-9]/g, "").slice(0, 6);
+let selected = new Set();
+let callSuit = 0;
+let pending = false;
+let toastTimer;
+
+function toast(message) {
+  clearTimeout(toastTimer);
+  notice.hidden = false;
+  notice.textContent = message;
+  toastTimer = setTimeout(() => notice.hidden = true, 4300);
+}
+
+function cardMarkup(card, {action, disabled = false, picked = false, small = false} = {}) {
+  const number = card % 13 + 2;
+  const rank = ranks[number - 2];
+  const suit = suits[Math.floor(card / 13)];
+  const color = suit === "♥" || suit === "♦" ? " red" : "";
+  const corner = '<span class="corner">' + rank + '<small>' + suit + '</small></span>';
+  let center = "";
+  if (small) center = face(card);
+  else if (number === 14) center = '<span class="pips">' + suit + '</span>';
+  else if (number > 10) center = '<span class="court">' + rank + suit + '</span>';
+  else {
+    const pip = (x,y) => '<span class="pip" style="left:' + x + '%;top:' + (50 + y * 30) + '%;rotate:' + (y > 0 ? 180 : 0) + 'deg">' + suit + '</span>';
+    center = (sideRows[number] || []).flatMap(row => [pip(35,row),pip(65,row)]).join("") +
+      (centerRows[number] || []).map(row => pip(50,row)).join("");
+  }
+  const cls = "card" + color + (picked ? " selected" : "");
+  if (!action) return '<span class="' + cls + '" aria-label="' + face(card) + '">' + corner + center + corner + '</span>';
+  return '<button type="button" class="' + cls + '" aria-label="' + face(card) + '" data-action="' + action +
+    '" data-card="' + card + '"' + (disabled ? " disabled" : "") +
+    (action === "choose-reveal" ? ' aria-pressed="' + picked + '"' : "") + ">" + corner + center + corner + "</button>";
+}
+
+function header() {
+  const controls = room ? '<button data-action="leave">离开房间</button>' : "";
+  return '<header class="sitehead"><span class="brand"><span class="wordmark">♠</span> 拱猪牌桌</span><div class="actions"><button data-action="rules">玩法</button>' + controls + '</div></header>';
+}
+
+function home() {
+  const fan = [10,25,35,47].map((card, i) => cardMarkup(card).replace('class="card', 'style="--angle:' +
+    [-13,-5,5,13][i] + 'deg;--lift:' + [13,0,0,13][i] + 'px" class="card')).join("");
+  const tabs = Object.entries(names).map(([key, text]) => '<button data-action="mode" data-mode="' + key +
+    '" aria-pressed="' + (mode === key) + '">' + text + '</button>').join("");
+  return '<section class="lobby"><div class="hero"><h1>拱猪</h1><p>一副牌，四个座位</p><div class="fan">' + fan +
+    '</div></div><div class="entry"><h2>开桌</h2><div><p>选择玩法</p><div class="modes">' + tabs +
+    '</div></div><p class="muted">' + modes[mode] + '</p><button class="primary" data-action="create">创建联机房</button>' +
+    '<form id="join" class="join"><label for="code">已有房间号</label><div class="form-row"><input id="code" name="code" maxlength="6" value="' +
+    roomInput + '" placeholder="输入 6 位房间号" required autocomplete="off" spellcheck="false"><button>加入房间</button></div></form></div></section>';
+}
+
+function waiting() {
+  const members = room.seats.map((human, i) => '<div class="' + (human ? "human" : "") + '">' + seats[i] +
+    ' · ' + (room.seat === i ? "你" : human ? "玩家" : "空位") + '</div>').join("");
+  return '<section class="room"><h1>等待入座</h1><p>房间号 <strong class="code">' + room.code +
+    '</strong> · ' + names[room.mode] + '</p><div class="rooms-seats">' + members + '</div><p class="muted">' +
+    room.seats.filter(Boolean).length + ' / 4 位玩家已入座。发牌时空位由人机补齐。</p><div class="actions">' +
+    '<button data-action="invite">复制邀请链接</button><button class="primary" data-action="start"' +
+    (room.seat !== room.host ? ' disabled>等待房主发牌' : '>开始发牌') + '</button></div></section>';
+}
+
+function scoreBar() {
+  const entries = seats.map((seat, i) => '<span>' + seat + ' ' + points(room.opening[i]) + '</span>').join("");
+  return '<div class="scores"><strong>局前累计</strong>' + entries + '</div>';
+}
+
+function board() {
+  const members = room.seats.map((human, i) => {
+    const active = room.turn === i && ["call","reveal","play"].includes(room.phase);
+    const details = [room.seat === i ? "你" : human ? "玩家" : "人机"];
+    if (room.dealer === i) details.push("庄家");
+    if (room.teams) details.push(room.teams[i] === 0 ? "甲队" : "乙队");
+    return '<div class="seat' + (active ? ' active' : '') + '" data-seat="' + i + '"><strong>' +
+      seats[i] + '</strong><small>' + details.join(" · ") + '</small></div>';
+  }).join("");
+  const laid = room.trick.map(([seat, card]) => '<div class="played' +
+    (room.phase === "trick" && seat === room.lastWinner ? " won" : "") + '" data-seat="' + seat + '">' +
+    cardMarkup(card) + '</div>').join("");
+  const history = room.shown.map(([card, seat]) => seats[seat] + " " + face(Number(card))).join("　");
+  const called = room.called == null ? "" : "　　叫牌 " + face(room.called);
+  let status;
+  if (room.phase === "deal") status = "发牌中";
+  if (room.phase === "call") status = seats[room.turn] + "叫伙伴";
+  if (room.phase === "reveal") status = "亮牌 " + room.revealCount + " / 4";
+  if (room.phase === "play") status = "第 " + room.number + " / 13 轮";
+  if (room.phase === "trick") status = seats[room.lastWinner] + "拿牌";
+  return '<div class="board-head">' + scoreBar() + '<div class="reveal">第 ' + room.round + ' 局 · ' +
+    names[room.mode] + '　　已亮 ' + (history || "—") + called + '</div></div>' +
+    '<div class="felt">' + members + laid + '<div class="table-status">' + status + '</div></div>' + handMarkup();
+}
+
+function handMarkup() {
+  const myTurn = room.turn === room.seat && ["call","reveal","play"].includes(room.phase);
+  const set = room.phase === "reveal" ? specials : room.legal;
+  let instruction = seats[room.turn] + "正在操作";
+  if (room.phase === "deal") instruction = "四家抽完牌后开始亮牌";
+  if (room.phase === "trick") instruction = seats[room.lastWinner] + "拿下这一轮";
+  if (myTurn && room.phase === "call") instruction = "从其他座位持有的牌里选择一张";
+  if (myTurn && room.phase === "reveal") instruction = "选牌后确认，也可以跳过";
+  if (myTurn && room.phase === "play") instruction = room.trick.length ?
+    "有 " + face(room.trick[0][1])[0] + " 必须跟牌" : "点击一张牌首出";
+  if (room.isPartner) instruction += " · 你是庄家的搭档";
+  const reveal = myTurn && room.phase === "reveal" ? '<button class="primary" data-action="reveal">' +
+    (selected.size ? "确认亮牌" : "跳过亮牌") + '</button>' : "";
+  const interactive = myTurn && ["reveal","play"].includes(room.phase);
+  const cards = room.hand.map(card => cardMarkup(card, {
+    action: interactive ? room.phase === "reveal" ? "choose-reveal" : "play" : null,
+    disabled: !set.includes(card), picked: selected.has(card),
+  })).join("");
+  const calls = myTurn && room.phase === "call" ? '<div class="suits">' + suits.map((symbol, i) =>
+    '<button data-action="call-suit" data-card="' + i + '" aria-pressed="' + (i === callSuit) + '">' + symbol + '</button>').join("") +
+    '</div><div class="cards call-options">' + ranks.map((_, i) => {
+      const card = callSuit * 13 + i;
+      return cardMarkup(card, {action:"call", disabled:room.hand.includes(card), small:true});
+    }).join("") + '</div>' : "";
+  return '<section class="hand"><div class="hand-head"><p><strong>' + seats[room.seat] + ' · 你的手牌</strong>　<span class="muted">' +
+    instruction + '</span></p>' + reveal + '</div><div class="cards">' + cards + '</div>' + calls + '</section>';
+}
+
+function result() {
+  const lost = room.losers.length > 0;
+  const summary = lost ? room.losers.map(seat => seats[seat]).join("、") + "判负" : "下一局由" + seats[room.nextDealer ?? room.dealer] + "坐庄";
+  const rows = room.result.map((entry, seat) => '<tr><td>' + seats[seat] + (entry.label ? " · " + entry.label : "") +
+    '</td><td>' + points(entry.total) + '</td><td>' + points(entry.roundScore) + '</td><td>' +
+    points(room.totals[seat]) + '</td></tr>').join("");
+  const controls = room.host === room.seat ? '<button data-action="lobby">返回房间</button><button class="primary" data-action="next">' +
+    (lost ? "再开一场" : "下一局") + '</button>' : '<p class="muted">等待房主继续</p>';
+  return scoreBar() + '<section class="result"><h1>' + (lost ? "全场结算" : "第 " + room.round + " 局结算") +
+    '</h1><p>' + summary + '</p><table><thead><tr><th>座位</th><th>个人得分</th><th>本局记分</th><th>累计</th></tr></thead><tbody>' +
+    rows + '</tbody></table><div class="actions">' + controls + '</div></section>';
+}
+
+function render() {
+  const handScroll = app.querySelector(".hand .cards")?.scrollLeft || 0;
+  app.innerHTML = '<main class="shell">' + header() +
+    (room ? room.phase === "lobby" ? waiting() : room.phase === "result" ? result() : board() : home()) + '</main>';
+  if (handScroll) app.querySelector(".hand .cards")?.scrollTo(handScroll, 0);
+}
+
+async function send(path, data) {
+  const headers = token ? {Authorization:"Bearer " + token} : {};
+  if (data) headers["Content-Type"] = "application/json";
+  const res = await fetch(path, {method:data ? "POST" : "GET", headers, body:data && JSON.stringify(data), cache:"no-store", signal:AbortSignal.timeout(8500)});
+  const payload = await res.json();
+  if (!res.ok) throw Object.assign(new Error(payload.error || "无法连接到房间服务。"), {status:res.status});
+  return payload;
+}
+
+function receive(payload) {
+  if (payload.token) token = payload.token;
+  if (!room || room.step !== payload.step || room.phase !== payload.phase) selected.clear();
+  const changed = JSON.stringify(room) !== JSON.stringify(payload);
+  if (payload.token) delete payload.token;
+  room = payload;
+  sessionStorage.setItem("gongzhu-seat", JSON.stringify({token, code:room.code}));
+  if (changed) render();
+}
+
+async function command(kind, value) {
+  if (pending) return;
+  pending = true;
+  try {
+    if (kind === "create") receive(await send("/api/rooms", {mode}));
+    else if (kind === "join") receive(await send("/api/rooms/" + roomInput, {kind}));
+    else if (kind === "leave") {
+      const code = room.code;
+      forgetRoom();
+      await send("/api/rooms/" + code, {kind});
+      token = "";
+    } else {
+      receive(await send("/api/rooms/" + room.code, {kind, value, step:room.step}));
+    }
+  } catch (error) {
+    toast(error.message);
+    if (kind === "leave") token = "";
+  } finally {
+    pending = false;
+  }
+}
+
+function forgetRoom() {
+  room = null;
+  sessionStorage.removeItem("gongzhu-seat");
+  if (location.hash) history.replaceState(null, "", location.pathname);
+  render();
+}
+
+async function poll() {
+  try {
+    if (room && !pending) {
+      const current = room.code;
+      const payload = await send("/api/rooms/" + current);
+      if (room?.code === current && !pending && payload.step >= room.step) receive(payload);
+    }
+  } catch (error) {
+    if (error.status === 401 || error.status === 404) {
+      token = "";
+      forgetRoom();
+    }
+    toast(error.message);
+  } finally {
+    setTimeout(poll, room?.phase === "lobby" ? 1150 : 650);
+  }
+}
+
+app.addEventListener("input", event => {
+  if (event.target.id === "code") roomInput = event.target.value.trim().toUpperCase().replace(/[^A-Z0-9]/g, "").slice(0, 6);
+});
+app.addEventListener("submit", event => {
+  if (event.target.id !== "join") return;
+  event.preventDefault();
+  if (roomInput.length !== 6) return toast("请输入完整的 6 位房间号。");
+  command("join");
+});
+app.addEventListener("click", async event => {
+  const button = event.target.closest("[data-action]");
+  if (!button) return;
+  const kind = button.dataset.action;
+  const card = Number(button.dataset.card);
+  if (kind === "rules") document.querySelector("#rules").showModal();
+  else if (kind === "mode") {
+    mode = button.dataset.mode;
+    render();
+  } else if (kind === "invite") {
+    const link = location.origin + location.pathname + "#" + room.code;
+    try {
+      await navigator.clipboard.writeText(link);
+      toast("邀请链接已复制");
+    } catch {
+      toast(link);
+    }
+  } else if (kind === "choose-reveal") {
+    if (selected.has(card)) selected.delete(card);
+    else selected.add(card);
+    render();
+  } else if (kind === "call-suit") {
+    callSuit = card;
+    render();
+  } else {
+    command(kind, kind === "reveal" ? [...selected] : card);
+  }
+});
+
+render();
+try {
+  const saved = JSON.parse(sessionStorage.getItem("gongzhu-seat"));
+  if (saved && (!roomInput || roomInput === saved.code)) {
+    token = saved.token;
+    receive(await send("/api/rooms/" + saved.code));
+  }
+} catch {
+  token = "";
+  sessionStorage.removeItem("gongzhu-seat");
+}
+setTimeout(poll, 850);
