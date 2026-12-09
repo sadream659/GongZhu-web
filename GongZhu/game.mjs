@@ -15,9 +15,14 @@ export function shuffle(cards) {
   return cards;
 }
 
-export function legal(hand, trick) {
-  const following = trick.length ? hand.filter(card => suit(card) === suit(trick[0][1])) : [];
-  return following.length ? following : [...hand];
+export function legal(hand, trick, blocked = {}) {
+  const available = hand.filter(card => !Object.hasOwn(blocked, card));
+  const following = trick.length ? available.filter(card => suit(card) === suit(trick[0][1])) : [];
+  return following.length ? following : available;
+}
+
+export function legalPlay(game, seat = game.turn) {
+  return legal(game.hands[seat], game.trick, game.number === 1 ? game.shown : {});
 }
 
 export function winner(trick) {
@@ -102,9 +107,10 @@ export function act(game, kind, value, now) {
     game.revealCount += 1;
     game.turn = nextSeat(seat);
     if (game.revealCount === 4) game.phase = "play";
-  } else if (kind === "play" && game.phase === "play" && legal(hand, game.trick).includes(value)) {
+  } else if (kind === "play" && game.phase === "play" && legalPlay(game).includes(value)) {
     const lead = game.trick.length ? suit(game.trick[0][1]) : suit(value);
-    if (suit(value) !== lead && !game.voids[seat].includes(lead)) game.voids[seat].push(lead);
+    const holdingBlockedSuit = game.number === 1 && hand.some(card => suit(card) === lead && Object.hasOwn(game.shown, card));
+    if (suit(value) !== lead && !holdingBlockedSuit && !game.voids[seat].includes(lead)) game.voids[seat].push(lead);
     hand.splice(hand.indexOf(value), 1);
     game.trick.push([seat, value]);
     if (value === game.called) game.publicTeams = true;
@@ -124,8 +130,8 @@ export function act(game, kind, value, now) {
   return true;
 }
 
-function side(game, seat, other) {
-  return seat === other || ((game.mode === "open" || game.publicTeams) && game.teams[seat] === game.teams[other]);
+function side(teams, seat, other) {
+  return seat === other || (teams && teams[seat] === teams[other]);
 }
 
 function trickValue(game, trick) {
@@ -133,62 +139,81 @@ function trickValue(game, trick) {
   const pile = game.piles[seat];
   const cards = trick.map(([, card]) => card);
   let value = score([...pile, ...cards], game.shown).total - score(pile, game.shown).total;
-  if (cards.includes(PIG)) value += points(PIG, game.shown) * 0.7;
-  if (cards.includes(SHEEP)) value += points(SHEEP, game.shown) * 0.2;
+  if (cards.includes(PIG)) value += points(PIG, game.shown) * 0.95;
+  if (cards.includes(SHEEP)) value += points(SHEEP, game.shown) * 0.28;
   return [seat, value];
 }
 
 function simulatedHands(game, own, unseen) {
-  const bySeat = [[], [], [], []];
+  const pinned = [[], [], [], []];
+  const hidden = [];
+  for (const card of unseen) {
+    if (Object.hasOwn(game.shown, card)) pinned[game.shown[card]].push(card);
+    else hidden.push(card);
+  }
   const opponents = [1, 2, 3].map(offset => (own + offset) % 4);
+  const allowedSeats = new Map(hidden.map(card =>
+    [card, opponents.filter(seat => pinned[seat].length < game.hands[seat].length && !game.voids[seat].includes(suit(card)))]
+  ));
   for (let attempt = 0; attempt < 9; attempt++) {
-    const remaining = shuffle([...unseen]).sort((a, b) =>
-      opponents.filter(i => !game.voids[i].includes(suit(a))).length -
-      opponents.filter(i => !game.voids[i].includes(suit(b))).length);
-    for (const seat of opponents) bySeat[seat] = [];
+    const bySeat = pinned.map(cards => [...cards]);
+    const remaining = shuffle([...hidden]).sort((a, b) => allowedSeats.get(a).length - allowedSeats.get(b).length);
     let assigned = 0;
     for (const card of remaining) {
-      const seats = opponents.filter(i => bySeat[i].length < game.hands[i].length && !game.voids[i].includes(suit(card)));
+      const seats = allowedSeats.get(card).filter(i => bySeat[i].length < game.hands[i].length);
       if (!seats.length) break;
       bySeat[seats[Math.floor(Math.random() * seats.length)]].push(card);
       assigned += 1;
     }
     if (assigned === remaining.length) return bySeat;
   }
-  const remaining = shuffle([...unseen]);
-  for (const seat of opponents) bySeat[seat] = remaining.splice(0, game.hands[seat].length);
+  const bySeat = pinned.map(cards => [...cards]);
+  const remaining = shuffle([...hidden]);
+  for (const seat of opponents) bySeat[seat].push(...remaining.splice(0, game.hands[seat].length - bySeat[seat].length));
   return bySeat;
+}
+
+function likelyTeams(game, sample, own) {
+  if (game.mode === "open" || game.publicTeams) return game.teams;
+  if (game.mode !== "dark" || game.called == null) return null;
+  const partner = game.hands[own].includes(game.called) ? own : sample.findIndex(hand => hand.includes(game.called));
+  return partner < 0 ? null : sample.map((_, seat) => seat === game.dealer || seat === partner ? 0 : 1);
 }
 
 export function botPlay(game) {
   const own = game.turn;
   const hand = game.hands[own];
-  const choices = legal(hand, game.trick);
+  const choices = legalPlay(game);
+  const blocked = game.number === 1 ? game.shown : {};
   if (choices.length === 1) return choices[0];
   const known = new Set([...hand, ...game.piles.flat(), ...game.trick.map(play => play[1])]);
   const unseen = DECK.filter(card => !known.has(card));
-  const samples = Array.from({length: 14}, () => simulatedHands(game, own, unseen));
+  const samples = Array.from({length: 14}, () => {
+    const cards = simulatedHands(game, own, unseen);
+    return {cards, teams:likelyTeams(game, cards, own)};
+  });
   let bestCard = choices[0], bestValue = -Infinity;
   for (const card of choices) {
     let utility = 0;
-    for (const sample of samples) {
+    for (const {cards, teams} of samples) {
       const trial = [...game.trick, [own, card]];
       for (let seat = nextSeat(own); trial.length < 4; seat = nextSeat(seat)) {
-        const options = legal(sample[seat], trial);
+        const options = legal(cards[seat], trial, blocked);
         let chosen = options[0], best = -Infinity;
         for (const candidate of options) {
           const [taker, value] = trickValue(game, [...trial, [seat, candidate]]);
-          const expected = (side(game, seat, taker) ? value : -value * 0.58) + (candidate % 13) * (taker === seat ? -0.14 : 0.17);
+          const expected = (side(teams, seat, taker) ? value : -value * 0.58) + (candidate % 13) * (taker === seat ? -0.14 : 0.17);
           if (expected > best) [chosen, best] = [candidate, expected];
         }
         trial.push([seat, chosen]);
       }
       const [taker, value] = trickValue(game, trial);
-      utility += side(game, own, taker) ? value : -value * 0.67;
+      utility += side(teams, own, taker) ? value : -value * 0.67;
     }
     utility /= samples.length;
-    if (game.trick.length === 0 && suit(card) === 0 && card < PIG && !hand.includes(PIG) && !known.has(PIG)) utility += 7;
-    utility += (card % 13) * (suit(card) === 0 && card > PIG && !known.has(PIG) ? 0.42 : -0.09);
+    const pigInPlay = !known.has(PIG) && !Object.hasOwn(blocked, PIG);
+    if (game.trick.length === 0 && suit(card) === 0 && card < PIG && pigInPlay) utility += 7;
+    utility += (card % 13) * (suit(card) === 0 && card > PIG && pigInPlay ? 0.42 : -0.09);
     if (utility > bestValue) [bestCard, bestValue] = [card, utility];
   }
   return bestCard;

@@ -4,6 +4,7 @@ const seats = ["南家", "东家", "北家", "西家"];
 const names = {solo:"个人赛", open:"明伙伴", dark:"暗伙伴"};
 const modes = {solo:"四个座位各自计分。", open:"南北一队，东西一队。", dark:"庄家叫一张牌，持有者成为暗伙伴。"};
 const suits = ["♠","♥","♦","♣"];
+const suitOrder = [0,1,3,2];
 const ranks = ["2","3","4","5","6","7","8","9","10","J","Q","K","A"];
 const specials = [10,25,35,47];
 const sideRows = {4:[-1,1],5:[-1,1],6:[-1,0,1],7:[-1,0,1],8:[-1,0,1],9:[-1,-.33,.33,1],10:[-1,-.33,.33,1]};
@@ -18,6 +19,7 @@ let selected = new Set();
 let callSuit = 0;
 let pending = false;
 let toastTimer;
+let animatedCard = null;
 
 function toast(message) {
   clearTimeout(toastTimer);
@@ -26,7 +28,7 @@ function toast(message) {
   toastTimer = setTimeout(() => notice.hidden = true, 4300);
 }
 
-function cardMarkup(card, {action, disabled = false, picked = false, small = false} = {}) {
+function cardMarkup(card, {action, disabled = false, picked = false, small = false, locked = false} = {}) {
   const number = card % 13 + 2;
   const rank = ranks[number - 2];
   const suit = suits[Math.floor(card / 13)];
@@ -41,11 +43,13 @@ function cardMarkup(card, {action, disabled = false, picked = false, small = fal
     center = (sideRows[number] || []).flatMap(row => [pip(35,row),pip(65,row)]).join("") +
       (centerRows[number] || []).map(row => pip(50,row)).join("");
   }
-  const cls = "card" + color + (picked ? " selected" : "");
+  const cls = "card" + color + (picked ? " selected" : "") + (locked ? " locked" : "");
   if (!action) return '<span class="' + cls + '" aria-label="' + face(card) + '">' + corner + center + corner + '</span>';
-  return '<button type="button" class="' + cls + '" aria-label="' + face(card) + '" data-action="' + action +
+  const mark = locked ? '<span class="locked-mark" aria-hidden="true">亮</span>' : "";
+  return '<button type="button" class="' + cls + '" aria-label="' + face(card) +
+    (locked ? "，已亮，首轮禁出" : "") + '" data-action="' + action +
     '" data-card="' + card + '"' + (disabled ? " disabled" : "") +
-    (action === "choose-reveal" ? ' aria-pressed="' + picked + '"' : "") + ">" + corner + center + corner + "</button>";
+    (action === "choose-reveal" ? ' aria-pressed="' + picked + '"' : "") + ">" + corner + center + mark + corner + "</button>";
 }
 
 function header() {
@@ -81,16 +85,19 @@ function scoreBar() {
 }
 
 function board() {
+  const positionOf = seat => (seat - room.seat + 4) % 4;
   const members = room.seats.map((human, i) => {
     const active = room.turn === i && ["call","reveal","play"].includes(room.phase);
     const details = [room.seat === i ? "你" : human ? "玩家" : "人机"];
     if (room.dealer === i) details.push("庄家");
     if (room.teams) details.push(room.teams[i] === 0 ? "甲队" : "乙队");
-    return '<div class="seat' + (active ? ' active' : '') + '" data-seat="' + i + '"><strong>' +
-      seats[i] + '</strong><small>' + details.join(" · ") + '</small></div>';
+    return '<div class="seat' + (active ? ' active' : '') + '" data-seat="' + i + '" data-position="' +
+      positionOf(i) + '"><strong>' + seats[i] + '</strong><small>' + details.join(" · ") +
+      ' · ' + room.counts[i] + ' 张</small></div>';
   }).join("");
   const laid = room.trick.map(([seat, card]) => '<div class="played' +
-    (room.phase === "trick" && seat === room.lastWinner ? " won" : "") + '" data-seat="' + seat + '">' +
+    (room.phase === "trick" && seat === room.lastWinner ? " won" : "") +
+    (card === animatedCard ? " arriving" : "") + '" data-seat="' + seat + '" data-position="' + positionOf(seat) + '">' +
     cardMarkup(card) + '</div>').join("");
   const history = room.shown.map(([card, seat]) => seats[seat] + " " + face(Number(card))).join("　");
   const called = room.called == null ? "" : "　　叫牌 " + face(room.called);
@@ -113,16 +120,25 @@ function handMarkup() {
   if (room.phase === "trick") instruction = seats[room.lastWinner] + "拿下这一轮";
   if (myTurn && room.phase === "call") instruction = "从其他座位持有的牌里选择一张";
   if (myTurn && room.phase === "reveal") instruction = "选牌后确认，也可以跳过";
-  if (myTurn && room.phase === "play") instruction = room.trick.length ?
-    "有 " + face(room.trick[0][1])[0] + " 必须跟牌" : "点击一张牌首出";
+  const locked = new Set(room.number === 1 ? room.shown.map(([card]) => Number(card)) : []);
+  if (myTurn && room.phase === "play") {
+    const lead = room.trick.length ? face(room.trick[0][1])[0] : "";
+    instruction = !lead ? "点击一张牌首出" : room.legal.some(card => face(card)[0] === lead) ?
+      "请跟 " + lead : "可以垫其他花色";
+    if (room.hand.some(card => locked.has(card))) instruction += " · 亮过的牌首轮禁出";
+  }
   if (room.isPartner) instruction += " · 你是庄家的搭档";
   const reveal = myTurn && room.phase === "reveal" ? '<button class="primary" data-action="reveal">' +
     (selected.size ? "确认亮牌" : "跳过亮牌") + '</button>' : "";
   const interactive = myTurn && ["reveal","play"].includes(room.phase);
-  const cards = room.hand.map(card => cardMarkup(card, {
-    action: interactive ? room.phase === "reveal" ? "choose-reveal" : "play" : null,
-    disabled: !set.includes(card), picked: selected.has(card),
-  })).join("");
+  const cards = suitOrder.map(suit => {
+    const group = room.hand.filter(card => Math.floor(card / 13) === suit).sort((a,b) => b-a);
+    if (!group.length) return "";
+    return '<div class="suit-group">' + group.map(card => cardMarkup(card, {
+      action: interactive ? room.phase === "reveal" ? "choose-reveal" : "play" : null,
+      disabled: !set.includes(card), picked: selected.has(card), locked: room.phase === "play" && locked.has(card),
+    })).join("") + '</div>';
+  }).join("");
   const calls = myTurn && room.phase === "call" ? '<div class="suits">' + suits.map((symbol, i) =>
     '<button data-action="call-suit" data-card="' + i + '" aria-pressed="' + (i === callSuit) + '">' + symbol + '</button>').join("") +
     '</div><div class="cards call-options">' + ranks.map((_, i) => {
@@ -130,7 +146,7 @@ function handMarkup() {
       return cardMarkup(card, {action:"call", disabled:room.hand.includes(card), small:true});
     }).join("") + '</div>' : "";
   return '<section class="hand"><div class="hand-head"><p><strong>' + seats[room.seat] + ' · 你的手牌</strong>　<span class="muted">' +
-    instruction + '</span></p>' + reveal + '</div><div class="cards">' + cards + '</div>' + calls + '</section>';
+    instruction + '</span></p>' + reveal + '</div><div class="cards hand-cards">' + cards + '</div>' + calls + '</section>';
 }
 
 function result() {
@@ -147,10 +163,11 @@ function result() {
 }
 
 function render() {
-  const handScroll = app.querySelector(".hand .cards")?.scrollLeft || 0;
+  const handScroll = app.querySelector(".hand-cards")?.scrollLeft || 0;
   app.innerHTML = '<main class="shell">' + header() +
     (room ? room.phase === "lobby" ? waiting() : room.phase === "result" ? result() : board() : home()) + '</main>';
-  if (handScroll) app.querySelector(".hand .cards")?.scrollTo(handScroll, 0);
+  if (handScroll) app.querySelector(".hand-cards")?.scrollTo(handScroll, 0);
+  animatedCard = null;
 }
 
 async function send(path, data) {
@@ -163,6 +180,9 @@ async function send(path, data) {
 }
 
 function receive(payload) {
+  if (room?.round === payload.round && payload.trick?.length && payload.trick.length > (room?.trick?.length || 0)) {
+    animatedCard = payload.trick.at(-1)[1];
+  }
   if (payload.token) token = payload.token;
   if (!room || room.step !== payload.step || room.phase !== payload.phase) selected.clear();
   const changed = JSON.stringify(room) !== JSON.stringify(payload);
