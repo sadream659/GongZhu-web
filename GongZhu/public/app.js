@@ -70,13 +70,23 @@ function home() {
 }
 
 function waiting() {
-  const members = room.seats.map((human, i) => '<div class="' + (human ? "human" : "") + '">' + seats[i] +
-    ' · ' + (room.seat === i ? "你" : human ? "玩家" : "空位") + '</div>').join("");
-  return '<section class="room"><h1>等待入座</h1><p>房间号 <strong class="code">' + room.code +
-    '</strong> · ' + names[room.mode] + '</p><div class="rooms-seats">' + members + '</div><p class="muted">' +
-    room.seats.filter(Boolean).length + ' / 4 位玩家已入座。发牌时空位由人机补齐。</p><div class="actions">' +
-    '<button data-action="invite">复制邀请链接</button><button class="primary" data-action="start"' +
-    (room.seat !== room.host ? ' disabled>等待房主发牌' : '>开始发牌') + '</button></div></section>';
+  const members = room.seats.map((human, i) => {
+    const mine = room.seat === i;
+    const status = mine ? "你的座位" : human ? (room.host === i ? "房主" : "已入座") : "选择座位";
+    return '<button type="button" class="room-seat' + (mine ? ' mine' : '') + '" data-position="' + i +
+      '" data-action="seat" data-card="' + i + '"' + (human ? ' disabled' : '') + '><strong>' +
+      seats[i] + '</strong><span>' + status + '</span></button>';
+  }).join("");
+  const seated = room.seats.filter(Boolean).length;
+  const ready = room.isHost && room.seat >= 0 && room.waitingCount === 0;
+  const status = room.seat < 0 ? "点一个空座位入座" : room.waitingCount ? "还有 " + room.waitingCount + " 人在选座" : "发牌时空位由人机补齐";
+  const start = !room.isHost ? "等待房主发牌" : room.waitingCount ? "等待玩家选座" : "开始发牌";
+  const stand = room.seat >= 0 ? '<button data-action="seat" data-card="-1">让出座位</button>' : "";
+  return '<section class="room"><h1>选座开桌</h1><p>房间号 <strong class="code">' + room.code +
+    '</strong> · ' + names[room.mode] + '</p><div class="rooms-seats">' + members +
+    '<div class="room-seat-status"><strong>' + seated + ' / 4 位已入座</strong><span>' + status +
+    '</span></div></div><div class="actions"><button data-action="invite">复制邀请链接</button>' +
+    stand + '<button class="primary" data-action="start"' + (ready ? '' : ' disabled') + '>' + start + '</button></div></section>';
 }
 
 function scoreBar() {
@@ -161,7 +171,7 @@ function result() {
   const rows = room.result.map((entry, seat) => '<tr><td>' + seats[seat] + (entry.label ? " · " + entry.label : "") +
     '</td><td>' + points(entry.total) + '</td><td>' + points(entry.roundScore) + '</td><td>' +
     points(room.totals[seat]) + '</td></tr>').join("");
-  const controls = room.host === room.seat ? '<button data-action="lobby">返回房间</button><button class="primary" data-action="next">' +
+  const controls = room.isHost ? '<button data-action="lobby">返回房间</button><button class="primary" data-action="next">' +
     (lost ? "再开一场" : "下一局") + '</button>' : '<p class="muted">等待房主继续</p>';
   return scoreBar() + '<section class="result"><h1>' + (lost ? "全场结算" : "第 " + room.round + " 局结算") +
     '</h1><p>' + summary + '</p><table><thead><tr><th>座位</th><th>个人得分</th><th>本局记分</th><th>累计</th></tr></thead><tbody>' +

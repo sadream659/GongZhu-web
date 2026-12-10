@@ -17,13 +17,14 @@ function player() {
   return {token: crypto.randomUUID(), last: Date.now()};
 }
 
-function playerView(room, code, seat) {
+function playerView(room, code, seat, playerToken) {
   const game = room.game;
   const lobby = game.phase === "lobby";
   const dealing = game.phase === "deal";
   const hand = lobby || dealing ? [] : game.hands[seat];
   return {
-    code, seat, host: room.host, seats: room.players.map(Boolean), mode: game.mode, phase: game.phase, step: game.step,
+    code, seat, host: room.players.findIndex(p => p?.token === room.hostToken), isHost: playerToken === room.hostToken,
+    seats: room.players.map(Boolean), waitingCount: room.waiting.length, mode: game.mode, phase: game.phase, step: game.step,
     round: game.round, totals: game.totals, opening: game.opening, shown: Object.entries(game.shown || {}),
     autoShown: game.autoShown ?? null, ledSuits: ledHistory(game),
     dealer: game.dealer, nextDealer: game.nextDealer, turn: game.turn, number: game.number, trick: game.trick, lastWinner: game.lastWinner,
@@ -44,43 +45,54 @@ async function parseBody(request) {
 }
 
 async function createRoom(db, data) {
-  const seat = player();
+  const creator = player();
   const mode = MODES.includes(data.mode) ? data.mode : "solo";
-  const room = {host: 0, players: [seat, null, null, null], game: {phase: "lobby", mode, step: 0}};
+  const room = {hostToken:creator.token, waiting:[creator], players:[null, null, null, null],
+    game:{phase:"lobby", mode, step:0}};
   for (let retry = 0; retry < 6; retry++) {
     const code = roomCode();
     const write = await db.prepare("INSERT OR IGNORE INTO rooms (code, updated, state) VALUES (?, ?, ?)")
       .bind(code, Date.now(), JSON.stringify(room)).run();
-    if (write.meta.changes) return response({...playerView(room, code, 0), token: seat.token}, 201);
+    if (write.meta.changes) return response({...playerView(room, code, -1, creator.token), token:creator.token}, 201);
   }
   return error("创建房间失败，请再试一次。", 503);
 }
 
+function assignHost(room) {
+  const active = [...room.players.filter(Boolean), ...room.waiting];
+  if (!active.some(p => p.token === room.hostToken)) room.hostToken = active[0]?.token ?? null;
+}
+
 function updateRoom(room, now) {
-  let changed = false;
+  const waitingBefore = room.waiting.length;
+  room.waiting = room.waiting.filter(p => now - p.last < SEAT_TIMEOUT);
+  let changed = room.waiting.length !== waitingBefore;
   room.players.forEach((seat, index) => {
     if (seat && now - seat.last >= SEAT_TIMEOUT) {
       room.players[index] = null;
       changed = true;
     }
   });
-  if (!room.players[room.host]) room.host = room.players.findIndex(Boolean);
+  assignHost(room);
+  if (changed && room.game.phase === "lobby") room.game.step++;
   return advance(room.game, now, seat => Boolean(room.players[seat])) || changed;
 }
 
-function seatsAction(room, seat, data, now) {
+function seatsAction(room, seat, participant, data, now) {
   const game = room.game;
   if (data.kind === "leave") {
-    room.players[seat] = null;
-    if (room.host === seat) room.host = room.players.findIndex(Boolean);
+    if (seat >= 0) room.players[seat] = null;
+    else room.waiting = room.waiting.filter(p => p !== participant);
+    assignHost(room);
+    if (game.phase === "lobby") game.step++;
     return true;
   }
-  if (seat === room.host) {
+  if (participant.token === room.hostToken) {
     if (data.kind === "mode" && game.phase === "lobby" && MODES.includes(data.value)) {
       game.mode = data.value;
       return true;
     }
-    if (data.kind === "start" && game.phase === "lobby") {
+    if (data.kind === "start" && game.phase === "lobby" && seat >= 0 && !room.waiting.length) {
       startHand(game, now, true);
       return true;
     }
@@ -104,24 +116,44 @@ async function syncRoom(request, db, code, data) {
     const row = await db.prepare("SELECT version, updated, state FROM rooms WHERE code = ?").bind(code).first();
     if (!row || now - row.updated > 12 * 3600000) return error("房间不存在或已经关闭。", 404);
     const room = JSON.parse(row.state);
+    room.waiting ??= [];
+    room.hostToken ??= room.players[room.host]?.token ?? null;
     let seat = token ? room.players.findIndex(p => p?.token === token) : -1;
-    if (!joining && seat < 0) return error("你已离开这张牌桌，请重新加入。", 401);
+    let participant = seat >= 0 ? room.players[seat] : room.waiting.find(p => p.token === token);
+    if (!joining && !participant) return error("你已离开这张牌桌，请重新加入。", 401);
     let changed = false, newToken;
-    if (seat >= 0 && room.players[seat].last <= now - HEARTBEAT) {
-      room.players[seat].last = now;
+    if (participant && participant.last <= now - HEARTBEAT) {
+      participant.last = now;
       changed = true;
     }
     changed = updateRoom(room, now) || changed;
-    if (joining && seat < 0) {
-      seat = room.players.findIndex(p => p === null);
+    if (joining && !participant) {
       if (room.game.phase !== "lobby") return error("这一场已经开打，请等房主返回大厅。", 409);
-      if (seat < 0) return error("房间已满，四个座位均已入座。", 409);
-      room.players[seat] = player();
-      newToken = room.players[seat].token;
-      if (room.host < 0) room.host = seat;
+      if (room.players.filter(Boolean).length + room.waiting.length >= 4) return error("房间已满，已有四位玩家。", 409);
+      participant = player();
+      room.waiting.push(participant);
+      newToken = participant.token;
+      assignHost(room);
+      room.game.step++;
       changed = true;
+    } else if (data?.kind === "seat") {
+      if (room.game.phase !== "lobby") return error("发牌后不能换座。", 409);
+      const target = data.value;
+      if (!Number.isInteger(target) || target < -1 || target > 3) return error("请选择有效的座位。", 400);
+      if (target !== seat) {
+        if (target >= 0 && room.players[target]) return error("这个座位已有人，请选其他空位。", 409);
+        if (seat >= 0) room.players[seat] = null;
+        else room.waiting = room.waiting.filter(p => p !== participant);
+        if (target >= 0) room.players[target] = participant;
+        else room.waiting.push(participant);
+        seat = target;
+        room.game.step++;
+        changed = true;
+      }
     } else if (data && !joining) {
-      if (!seatsAction(room, seat, data, now)) return error("这一步已经变化，请按牌桌当前提示操作。", 409);
+      if (data.kind === "start" && participant.token === room.hostToken && room.game.phase === "lobby" &&
+          (seat < 0 || room.waiting.length)) return error("请等房间内的玩家选好座位再发牌。", 409);
+      if (!seatsAction(room, seat, participant, data, now)) return error("这一步已经变化，请按牌桌当前提示操作。", 409);
       changed = true;
     }
     if (changed) {
@@ -130,7 +162,7 @@ async function syncRoom(request, db, code, data) {
       if (!write.meta.changes) continue;
     }
     if (data?.kind === "leave") return response({left: true});
-    return response({...playerView(room, code, seat), ...(newToken ? {token: newToken} : {})});
+    return response({...playerView(room, code, seat, participant.token), ...(newToken ? {token: newToken} : {})});
   }
   return error("几位玩家同时操作，请再试一次。", 409);
 }
