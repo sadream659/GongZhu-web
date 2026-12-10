@@ -1,6 +1,7 @@
 export const SUITS = ["♠", "♥", "♦", "♣"];
 export const RANKS = ["2", "3", "4", "5", "6", "7", "8", "9", "10", "J", "Q", "K", "A"];
 export const PIG = 10, HEART = 25, SHEEP = 35, POWER = 47;
+export const DEFAULT_LOSS_LIMIT = 500;
 export const SPECIAL = [HEART, PIG, SHEEP, POWER];
 export const DECK = Array.from({length: 52}, (_, card) => card);
 const penalty = [0, 0, 0, 10, 10, 10, 10, 10, 10, 20, 30, 40, 50];
@@ -95,7 +96,7 @@ export function startHand(game, now, fresh = false) {
     dealer: game.nextDealer, turn: game.nextDealer, called: null, publicTeams: false,
     hands: Array.from({length: 4}, (_, seat) => deck.slice(seat * 13, seat * 13 + 13).sort((a, b) => a - b)),
     piles: [[], [], [], []], voids: [[], [], [], []], teams: [0, 1, 0, 1],
-    trick: [], number: 1, revealCount: 0, result: [], losers: [],
+    trick: [], previousTrick: null, number: 1, revealCount: 0, result: [], losers: [],
   });
   setTurn(game, now, 1000);
 }
@@ -118,7 +119,9 @@ function finish(game) {
     game.totals[seat] += roundScore;
     return {...item, roundScore};
   });
-  game.losers = game.totals.flatMap((total, seat) => total <= -500 ? [seat] : []);
+  const lowest = Math.min(...game.totals);
+  const limit = game.lossLimit ?? DEFAULT_LOSS_LIMIT;
+  game.losers = lowest <= -limit ? game.totals.flatMap((total, seat) => total === lowest ? [seat] : []) : [];
   if (game.mode !== "solo") {
     const losingTeams = new Set(game.losers.map(seat => game.teams[seat]));
     game.losers = game.teams.flatMap((team, seat) => losingTeams.has(team) ? [seat] : []);
@@ -331,6 +334,7 @@ export function advance(game, now, isHuman) {
     game.phase = game.mode === "dark" ? "call" : "reveal";
     setTurn(game, now);
   } else if (game.phase === "trick") {
+    game.previousTrick = {number:game.number, plays:game.trick, winner:game.lastWinner};
     if (game.number === 13) finish(game);
     else {
       game.trick = [];

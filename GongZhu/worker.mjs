@@ -1,4 +1,4 @@
-import { act, advance, ledHistory, legalPlay, startHand } from "./game.mjs";
+import { act, advance, DEFAULT_LOSS_LIMIT, ledHistory, legalPlay, points, POWER, startHand } from "./game.mjs";
 
 const ROOM = /^[23456789ABCDEFGHJKLMNPQRSTUVWXYZ]{6}$/;
 const MODES = ["solo", "open", "dark"];
@@ -17,13 +17,16 @@ function player() {
   return {token: crypto.randomUUID(), last: Date.now()};
 }
 
-function playerView(room, code, seat, playerToken) {
+function playerView(room, code, seat, participant) {
   const game = room.game;
   const lobby = game.phase === "lobby";
   const dealing = game.phase === "deal";
   const hand = lobby || dealing ? [] : game.hands[seat];
   return {
-    code, seat, host: room.players.findIndex(p => p?.token === room.hostToken), isHost: playerToken === room.hostToken,
+    code, seat, host: room.players.findIndex(p => p?.token === room.hostToken), isHost: participant.token === room.hostToken,
+    nickname: participant.nickname ?? "", names: (!lobby && game.names) || room.players.map(p => p?.nickname ?? ""),
+    missingNames: room.players.filter(p => p && !p.nickname).length,
+    lossLimit: (lobby ? room.lossLimit : game.lossLimit) ?? DEFAULT_LOSS_LIMIT,
     seats: room.players.map(Boolean), waitingCount: room.waiting.length, mode: game.mode, phase: game.phase, step: game.step,
     round: game.round, totals: game.totals, opening: game.opening, shown: Object.entries(game.shown || {}),
     autoShown: game.autoShown ?? null, ledSuits: ledHistory(game),
@@ -33,6 +36,11 @@ function playerView(room, code, seat, playerToken) {
     counts: lobby ? [] : game.hands.map(cards => cards.length), hand, revealCount: game.revealCount,
     legal: seat === game.turn && game.phase === "play" ? legalPlay(game, seat) : [],
     result: game.result, losers: game.losers,
+    previousTrick: game.previousTrick ?? null,
+    scoringPiles: (game.piles ?? []).map(pile => pile.flatMap(card => {
+      const value = points(card, game.shown);
+      return card === POWER ? [[card,0,Object.hasOwn(game.shown, POWER) ? 4 : 2]] : value ? [[card,value]] : [];
+    })),
   };
 }
 
@@ -53,7 +61,7 @@ async function createRoom(db, data) {
     const code = roomCode();
     const write = await db.prepare("INSERT OR IGNORE INTO rooms (code, updated, state) VALUES (?, ?, ?)")
       .bind(code, Date.now(), JSON.stringify(room)).run();
-    if (write.meta.changes) return response({...playerView(room, code, -1, creator.token), token:creator.token}, 201);
+    if (write.meta.changes) return response({...playerView(room, code, -1, creator), token:creator.token}, 201);
   }
   return error("创建房间失败，请再试一次。", 503);
 }
@@ -93,6 +101,8 @@ function seatsAction(room, seat, participant, data, now) {
       return true;
     }
     if (data.kind === "start" && game.phase === "lobby" && seat >= 0 && !room.waiting.length) {
+      game.lossLimit = room.lossLimit ?? DEFAULT_LOSS_LIMIT;
+      game.names = room.players.map(p => p?.nickname ?? "");
       startHand(game, now, true);
       return true;
     }
@@ -136,10 +146,32 @@ async function syncRoom(request, db, code, data) {
       assignHost(room);
       room.game.step++;
       changed = true;
+    } else if (data?.kind === "nickname") {
+      if (room.game.phase !== "lobby") return error("发牌后暂时不能改昵称。", 409);
+      const nickname = typeof data.value === "string" ? data.value.trim().normalize("NFKC") : "";
+      if (!nickname || [...nickname].length > 16 || /[\p{Cc}\p{Bidi_Control}]/u.test(nickname)) {
+        return error("请输入 1 到 16 个字符的昵称。", 400);
+      }
+      if ([...room.players, ...room.waiting].some(p => p && p !== participant && p.nickname?.toLowerCase() === nickname.toLowerCase())) {
+        return error("这个昵称已有人使用，请换一个。", 409);
+      }
+      participant.nickname = nickname;
+      room.game.step++;
+      changed = true;
+    } else if (data?.kind === "loss-limit") {
+      if (participant.token !== room.hostToken) return error("只有房主可以设置负分线。", 403);
+      if (room.game.phase !== "lobby") return error("发牌前才可以设置负分线。", 409);
+      if (!Number.isSafeInteger(data.value) || Math.abs(data.value) < 1 || Math.abs(data.value) > 1000000) {
+        return error("请输入 1 到 1000000 之间的整数，可带负号。", 400);
+      }
+      room.lossLimit = Math.abs(data.value);
+      room.game.step++;
+      changed = true;
     } else if (data?.kind === "seat") {
       if (room.game.phase !== "lobby") return error("发牌后不能换座。", 409);
       const target = data.value;
       if (!Number.isInteger(target) || target < -1 || target > 3) return error("请选择有效的座位。", 400);
+      if (target >= 0 && !participant.nickname) return error("请先保存昵称，再选座。", 409);
       if (target !== seat) {
         if (target >= 0 && room.players[target]) return error("这个座位已有人，请选其他空位。", 409);
         if (seat >= 0) room.players[seat] = null;
@@ -152,7 +184,9 @@ async function syncRoom(request, db, code, data) {
       }
     } else if (data && !joining) {
       if (data.kind === "start" && participant.token === room.hostToken && room.game.phase === "lobby" &&
-          (seat < 0 || room.waiting.length)) return error("请等房间内的玩家选好座位再发牌。", 409);
+          (seat < 0 || room.waiting.length || room.players.some(p => p && !p.nickname))) {
+        return error("请等房间内的玩家填好昵称并选座后再发牌。", 409);
+      }
       if (!seatsAction(room, seat, participant, data, now)) return error("这一步已经变化，请按牌桌当前提示操作。", 409);
       changed = true;
     }
@@ -162,7 +196,7 @@ async function syncRoom(request, db, code, data) {
       if (!write.meta.changes) continue;
     }
     if (data?.kind === "leave") return response({left: true});
-    return response({...playerView(room, code, seat, participant.token), ...(newToken ? {token: newToken} : {})});
+    return response({...playerView(room, code, seat, participant), ...(newToken ? {token: newToken} : {})});
   }
   return error("几位玩家同时操作，请再试一次。", 409);
 }

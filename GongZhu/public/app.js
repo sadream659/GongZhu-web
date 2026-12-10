@@ -1,5 +1,8 @@
 const app = document.querySelector("#app");
 const notice = document.querySelector("#notice");
+const recordsDialog = document.querySelector("#records");
+const recordsTitle = document.querySelector("#records-title");
+const recordsContent = document.querySelector("#records-content");
 const seats = ["南家", "东家", "北家", "西家"];
 const names = {solo:"个人赛", open:"明伙伴", dark:"暗伙伴"};
 const modes = {solo:"四个座位各自计分。", open:"南北一队，东西一队。", dark:"庄家叫一张牌，持有者成为暗伙伴。"};
@@ -11,6 +14,8 @@ const sideRows = {4:[-1,1],5:[-1,1],6:[-1,0,1],7:[-1,0,1],8:[-1,0,1],9:[-1,-.33,
 const centerRows = {2:[-.9,.9],3:[-.95,0,.95],5:[0],7:[-.5],8:[-.5,.5],9:[0],10:[-.66,.66]};
 const face = card => suits[Math.floor(card / 13)] + ranks[card % 13];
 const points = value => value > 0 ? "+" + value : String(value).replace("-", "−");
+const escapeHTML = value => String(value).replace(/[&<>"']/g, char =>
+  ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"})[char]);
 let room = null;
 let token = "";
 let mode = "solo";
@@ -18,8 +23,17 @@ let roomInput = location.hash.slice(1).toUpperCase().replace(/[^A-Z0-9]/g, "").s
 let selected = new Set();
 let callSuit = 0;
 let pending = false;
+const queuedLobbyActions = [];
 let toastTimer;
 let animatedCard = null;
+let nicknameDraft = null;
+let limitDraft = null;
+let recordKind = "";
+
+function namedSeat(seat) {
+  const name = room.names?.[seat];
+  return seats[seat] + (name ? " · " + escapeHTML(name) : "");
+}
 
 function toast(message) {
   clearTimeout(toastTimer);
@@ -73,25 +87,67 @@ function waiting() {
   const members = room.seats.map((human, i) => {
     const mine = room.seat === i;
     const status = mine ? "你的座位" : human ? (room.host === i ? "房主" : "已入座") : "选择座位";
+    const label = human && room.names[i] ? escapeHTML(room.names[i]) + " · " + status : status;
     return '<button type="button" class="room-seat' + (mine ? ' mine' : '') + '" data-position="' + i +
-      '" data-action="seat" data-card="' + i + '"' + (human ? ' disabled' : '') + '><strong>' +
-      seats[i] + '</strong><span>' + status + '</span></button>';
+      '" data-action="seat" data-card="' + i + '"' + (human || !room.nickname ? ' disabled' : '') + '><strong>' +
+      seats[i] + '</strong><span>' + label + '</span></button>';
   }).join("");
   const seated = room.seats.filter(Boolean).length;
-  const ready = room.isHost && room.seat >= 0 && room.waitingCount === 0;
-  const status = room.seat < 0 ? "点一个空座位入座" : room.waitingCount ? "还有 " + room.waitingCount + " 人在选座" : "发牌时空位由人机补齐";
-  const start = !room.isHost ? "等待房主发牌" : room.waitingCount ? "等待玩家选座" : "开始发牌";
+  const ready = room.isHost && room.seat >= 0 && room.waitingCount === 0 && room.missingNames === 0;
+  const status = !room.nickname ? "先保存昵称" : room.seat < 0 ? "点一个空座位入座" :
+    room.waitingCount ? "还有 " + room.waitingCount + " 人未入座" : "发牌时空位由人机补齐";
+  const start = !room.isHost ? "等待房主发牌" : !ready ? "等待玩家准备" : "开始发牌";
   const stand = room.seat >= 0 ? '<button data-action="seat" data-card="-1">让出座位</button>' : "";
+  const nickname = '<form id="nickname-form" class="room-setting"><label for="nickname">你的昵称</label>' +
+    '<div class="form-row"><input id="nickname" maxlength="32" value="' + escapeHTML(nicknameDraft ?? room.nickname) +
+    '" placeholder="输入 1 到 16 个字符" required autocomplete="off"><button>保存昵称</button></div></form>';
+  const limit = room.isHost ? '<form id="limit-form" class="room-setting"><label for="loss-limit">负分线</label>' +
+    '<div class="form-row"><input id="loss-limit" inputmode="numeric" maxlength="8" value="' +
+    escapeHTML(limitDraft ?? -room.lossLimit) + '" required><button>保存分数限制</button></div>' +
+    '<p class="muted">当前负分线 ' + points(-room.lossLimit) + ' 分</p></form>' :
+    '<p class="room-setting muted">负分线 ' + points(-room.lossLimit) + ' 分</p>';
   return '<section class="room"><h1>选座开桌</h1><p>房间号 <strong class="code">' + room.code +
-    '</strong> · ' + names[room.mode] + '</p><div class="rooms-seats">' + members +
+    '</strong> · ' + names[room.mode] + '</p>' + nickname + limit + '<div class="rooms-seats">' + members +
     '<div class="room-seat-status"><strong>' + seated + ' / 4 位已入座</strong><span>' + status +
     '</span></div></div><div class="actions"><button data-action="invite">复制邀请链接</button>' +
     stand + '<button class="primary" data-action="start"' + (ready ? '' : ' disabled') + '>' + start + '</button></div></section>';
 }
 
 function scoreBar() {
-  const entries = seats.map((seat, i) => '<span>' + seat + ' ' + points(room.opening[i]) + '</span>').join("");
-  return '<div class="scores"><strong>局前累计</strong>' + entries + '</div>';
+  const entries = seats.map((_, i) => '<span><small>' + namedSeat(i) + '</small> ' + points(room.opening[i]) + '</span>').join("");
+  return '<div class="scores"><div><strong>局前累计</strong><small>负分线 ' + points(-room.lossLimit) + '</small></div>' + entries + '</div>';
+}
+
+function recordButtons() {
+  return '<div class="table-records"><button data-action="previous-trick">上一轮四张牌</button>' +
+    '<button data-action="scoring-piles">本局各家分牌</button></div>';
+}
+
+function renderRecords() {
+  if (!room || room.phase === "lobby") {
+    if (recordsDialog.open) recordsDialog.close();
+    return;
+  }
+  if (recordKind === "previous-trick") {
+    const previous = room.previousTrick;
+    recordsTitle.textContent = previous ? "第 " + previous.number + " 轮出牌" : "上一轮四张牌";
+    recordsContent.innerHTML = previous ?
+      '<p class="muted">' + namedSeat(previous.winner) + ' 拿下这一轮。按出牌顺序排列。</p><div class="record-cards">' +
+      previous.plays.map(([seat, card]) => '<div>' + cardMarkup(card) + '<small>' + namedSeat(seat) +
+        '</small></div>').join("") + '</div>' : '<p class="muted">第一轮打完后可回看。</p>';
+  } else {
+    recordsTitle.textContent = "本局各家分牌";
+    recordsContent.innerHTML = '<div class="scoring-records">' + seats.map((_, seat) => {
+      const cards = room.scoringPiles?.[seat] ?? [];
+      const entries = cards.map(([card, value, multiplier]) => {
+        const score = multiplier ? "变压器 +" + 25 * multiplier + " 或 ×" + multiplier : points(value);
+        const red = [1,2].includes(Math.floor(card / 13));
+        return '<li class="' + (red ? "red" : "") + '">' + face(card) + ' <span>' + score + '</span></li>';
+      }).join("");
+      return '<section><h3>' + namedSeat(seat) + '</h3>' + (entries ?
+        '<ul>' + entries + '</ul>' : '<p class="muted">暂无分牌</p>') + '</section>';
+    }).join("") + '</div><p class="muted">牌面分已计入亮牌倍数。全红、大满贯和变压器按最终收牌结算。</p>';
+  }
 }
 
 function board() {
@@ -102,7 +158,7 @@ function board() {
     if (room.dealer === i) details.push("庄家");
     if (room.teams) details.push(room.teams[i] === 0 ? "甲队" : "乙队");
     return '<div class="seat' + (active ? ' active' : '') + '" data-seat="' + i + '" data-position="' +
-      positionOf(i) + '"><strong>' + seats[i] + '</strong><small>' + details.join(" · ") +
+      positionOf(i) + '"><strong>' + namedSeat(i) + '</strong><small>' + details.join(" · ") +
       ' · ' + room.counts[i] + ' 张</small></div>';
   }).join("");
   const laid = room.trick.map(([seat, card]) => '<div class="played' +
@@ -110,15 +166,15 @@ function board() {
     (card === animatedCard ? " arriving" : "") + '" data-seat="' + seat + '" data-position="' + positionOf(seat) + '">' +
     cardMarkup(card) + '</div>').join("");
   const history = room.shown.map(([card, seat]) =>
-    seats[seat] + " " + face(Number(card)) + (Number(card) === room.autoShown ? "（自动亮）" : "")).join("　");
+    namedSeat(seat) + " " + face(Number(card)) + (Number(card) === room.autoShown ? "（自动亮）" : "")).join("　");
   const called = room.called == null ? "" : "　　叫牌 " + face(room.called);
   let status;
   if (room.phase === "deal") status = "发牌中";
-  if (room.phase === "call") status = seats[room.turn] + "叫伙伴";
+  if (room.phase === "call") status = namedSeat(room.turn) + "叫伙伴";
   if (room.phase === "reveal") status = "亮牌 " + room.revealCount + " / 4";
   if (room.phase === "play") status = "第 " + room.number + " / 13 轮";
-  if (room.phase === "trick") status = seats[room.lastWinner] + "拿牌";
-  return '<div class="board-head">' + scoreBar() + '<div class="reveal">第 ' + room.round + ' 局 · ' +
+  if (room.phase === "trick") status = namedSeat(room.lastWinner) + "拿牌";
+  return '<div class="board-head">' + scoreBar() + recordButtons() + '<div class="reveal">第 ' + room.round + ' 局 · ' +
     names[room.mode] + '　　已亮 ' + (history || "—") + called + '</div></div>' +
     '<div class="felt">' + members + laid + '<div class="table-status">' + status + '</div></div>' + handMarkup();
 }
@@ -127,9 +183,9 @@ function handMarkup() {
   const myTurn = room.turn === room.seat && ["call","reveal","play"].includes(room.phase);
   const revealed = new Set(room.shown.map(([card]) => Number(card)));
   const set = room.phase === "reveal" ? specials.filter(card => !revealed.has(card)) : room.legal;
-  let instruction = seats[room.turn] + "正在操作";
+  let instruction = namedSeat(room.turn) + "正在操作";
   if (room.phase === "deal") instruction = "四家抽完牌后开始亮牌";
-  if (room.phase === "trick") instruction = seats[room.lastWinner] + "拿下这一轮";
+  if (room.phase === "trick") instruction = namedSeat(room.lastWinner) + "拿下这一轮";
   if (myTurn && room.phase === "call") instruction = "从其他座位持有的牌里选择一张";
   if (myTurn && room.phase === "reveal") instruction = "选牌后确认，也可以跳过";
   const leadSuit = room.trick.length ? Math.floor(room.trick[0][1] / 13) : null;
@@ -161,28 +217,37 @@ function handMarkup() {
       const card = callSuit * 13 + i;
       return cardMarkup(card, {action:"call", disabled:room.hand.includes(card), small:true});
     }).join("") + '</div>' : "";
-  return '<section class="hand"><div class="hand-head"><p><strong>' + seats[room.seat] + ' · 你的手牌</strong>　<span class="muted">' +
+  return '<section class="hand"><div class="hand-head"><p><strong>' + namedSeat(room.seat) + ' · 你的手牌</strong>　<span class="muted">' +
     instruction + '</span></p>' + reveal + '</div><div class="cards hand-cards">' + cards + '</div>' + calls + '</section>';
 }
 
 function result() {
   const lost = room.losers.length > 0;
-  const summary = lost ? room.losers.map(seat => seats[seat]).join("、") + "判负" : "下一局由" + seats[room.nextDealer ?? room.dealer] + "坐庄";
-  const rows = room.result.map((entry, seat) => '<tr><td>' + seats[seat] + (entry.label ? " · " + entry.label : "") +
+  const summary = lost ? room.losers.map(namedSeat).join("、") + " 判负" : "下一局由 " + namedSeat(room.nextDealer ?? room.dealer) + " 坐庄";
+  const rows = room.result.map((entry, seat) => '<tr' + (room.losers.includes(seat) ? ' class="loser"' : '') + '><td>' +
+    namedSeat(seat) + (entry.label ? " · " + entry.label : "") +
     '</td><td>' + points(entry.total) + '</td><td>' + points(entry.roundScore) + '</td><td>' +
     points(room.totals[seat]) + '</td></tr>').join("");
   const controls = room.isHost ? '<button data-action="lobby">返回房间</button><button class="primary" data-action="next">' +
     (lost ? "再开一场" : "下一局") + '</button>' : '<p class="muted">等待房主继续</p>';
-  return scoreBar() + '<section class="result"><h1>' + (lost ? "全场结算" : "第 " + room.round + " 局结算") +
+  return scoreBar() + recordButtons() + '<section class="result"><h1>' + (lost ? "全场结算" : "第 " + room.round + " 局结算") +
     '</h1><p>' + summary + '</p><table><thead><tr><th>座位</th><th>个人得分</th><th>本局记分</th><th>累计</th></tr></thead><tbody>' +
     rows + '</tbody></table><div class="actions">' + controls + '</div></section>';
 }
 
 function render() {
   const handScroll = app.querySelector(".hand-cards")?.scrollLeft || 0;
+  const active = document.activeElement;
+  const editing = ["code","nickname","loss-limit"].includes(active?.id) ? [active.id,active.selectionStart,active.selectionEnd] : null;
   app.innerHTML = '<main class="shell">' + header() +
     (room ? room.phase === "lobby" ? waiting() : room.phase === "result" ? result() : board() : home()) + '</main>';
   if (handScroll) app.querySelector(".hand-cards")?.scrollTo(handScroll, 0);
+  if (editing) {
+    const field = document.getElementById(editing[0]);
+    field?.focus({preventScroll:true});
+    field?.setSelectionRange(editing[1], editing[2]);
+  }
+  if (recordsDialog.open) renderRecords();
   animatedCard = null;
 }
 
@@ -209,7 +274,15 @@ function receive(payload) {
 }
 
 async function command(kind, value) {
-  if (pending) return;
+  if (pending) {
+    if (room?.phase === "lobby" && ["nickname","loss-limit","seat","start","leave"].includes(kind)) {
+      const last = queuedLobbyActions.at(-1);
+      if (queuedLobbyActions.length < 8 && (last?.kind !== kind || last?.value !== value)) {
+        queuedLobbyActions.push({kind,value});
+      }
+    }
+    return;
+  }
   pending = true;
   try {
     if (kind === "create") receive(await send("/api/rooms", {mode}));
@@ -220,18 +293,28 @@ async function command(kind, value) {
       await send("/api/rooms/" + code, {kind});
       token = "";
     } else {
-      receive(await send("/api/rooms/" + room.code, {kind, value, step:room.step}));
+      const next = await send("/api/rooms/" + room.code, {kind, value, step:room.step});
+      if (kind === "nickname") nicknameDraft = null;
+      if (kind === "loss-limit") limitDraft = null;
+      receive(next);
     }
   } catch (error) {
     toast(error.message);
+    if (room?.phase === "lobby") queuedLobbyActions.length = 0;
     if (kind === "leave") token = "";
   } finally {
     pending = false;
+    const next = queuedLobbyActions.shift();
+    if (next && room?.phase === "lobby") void command(next.kind, next.value);
+    else queuedLobbyActions.length = 0;
   }
 }
 
 function forgetRoom() {
   room = null;
+  nicknameDraft = null;
+  limitDraft = null;
+  queuedLobbyActions.length = 0;
   sessionStorage.removeItem("gongzhu-seat");
   if (location.hash) history.replaceState(null, "", location.pathname);
   render();
@@ -257,10 +340,18 @@ async function poll() {
 
 app.addEventListener("input", event => {
   if (event.target.id === "code") roomInput = event.target.value.trim().toUpperCase().replace(/[^A-Z0-9]/g, "").slice(0, 6);
+  if (event.target.id === "nickname") nicknameDraft = event.target.value;
+  if (event.target.id === "loss-limit") limitDraft = event.target.value;
 });
 app.addEventListener("submit", event => {
-  if (event.target.id !== "join") return;
+  if (!["join","nickname-form","limit-form"].includes(event.target.id)) return;
   event.preventDefault();
+  if (event.target.id === "nickname-form") return command("nickname", document.querySelector("#nickname").value);
+  if (event.target.id === "limit-form") {
+    const raw = document.querySelector("#loss-limit").value.trim().replace(/^−/, "-");
+    if (!/^-?\d+$/.test(raw)) return toast("请输入整数，例如 −500。");
+    return command("loss-limit", Number(raw));
+  }
   if (roomInput.length !== 6) return toast("请输入完整的 6 位房间号。");
   command("join");
 });
@@ -270,6 +361,11 @@ app.addEventListener("click", async event => {
   const kind = button.dataset.action;
   const card = Number(button.dataset.card);
   if (kind === "rules") document.querySelector("#rules").showModal();
+  else if (kind === "previous-trick" || kind === "scoring-piles") {
+    recordKind = kind;
+    renderRecords();
+    recordsDialog.showModal();
+  }
   else if (kind === "mode") {
     mode = button.dataset.mode;
     render();
