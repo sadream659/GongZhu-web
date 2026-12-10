@@ -1,6 +1,7 @@
 export const SUITS = ["♠", "♥", "♦", "♣"];
 export const RANKS = ["2", "3", "4", "5", "6", "7", "8", "9", "10", "J", "Q", "K", "A"];
 export const PIG = 10, HEART = 25, SHEEP = 35, POWER = 47;
+const CLUB_TWO = 39;
 export const DEFAULT_LOSS_LIMIT = 500;
 export const SPECIAL = [HEART, PIG, SHEEP, POWER];
 export const DECK = Array.from({length: 52}, (_, card) => card);
@@ -88,13 +89,14 @@ export function startHand(game, now, fresh = false) {
   if (fresh) {
     game.round = 0;
     game.totals = [0, 0, 0, 0];
-    game.nextDealer = Math.floor(Math.random() * 4);
   }
   const deck = shuffle([...DECK]);
+  const hands = Array.from({length: 4}, (_, seat) => deck.slice(seat * 13, seat * 13 + 13).sort((a, b) => a - b));
+  const dealer = fresh ? hands.findIndex(hand => hand.includes(CLUB_TWO)) : game.nextDealer;
   Object.assign(game, {
     phase: "deal", round: game.round + 1, opening: [...game.totals], shown: {}, autoShown: null, ledSuits: [],
-    dealer: game.nextDealer, turn: game.nextDealer, called: null, publicTeams: false,
-    hands: Array.from({length: 4}, (_, seat) => deck.slice(seat * 13, seat * 13 + 13).sort((a, b) => a - b)),
+    dealer, nextDealer: dealer, turn: dealer, called: null, publicTeams: false,
+    hands,
     piles: [[], [], [], []], voids: [[], [], [], []], teams: [0, 1, 0, 1],
     trick: [], previousTrick: null, number: 1, revealCount: 0, result: [], losers: [],
   });
