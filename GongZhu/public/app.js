@@ -328,10 +328,16 @@ function handMarkup() {
 function result() {
   const lost = room.losers.length > 0;
   const summary = lost ? room.losers.map(namedSeat).join("、") + " 判负" : "下一局由 " + namedSeat(room.nextDealer ?? room.dealer) + " 坐庄";
-  const rows = room.result.map((entry, seat) => '<tr' + (room.losers.includes(seat) ? ' class="loser"' : '') + '><td>' +
-    namedSeat(seat) + (entry.label ? " · " + entry.label : "") +
-    '</td><td>' + points(entry.total) + '</td><td>' + points(entry.roundScore) + '</td><td>' +
-    points(room.totals[seat]) + '</td></tr>').join("");
+  const rows = room.result.map((entry, seat) => {
+    const team = room.mode === "solo" ? null : room.teams?.[seat];
+    const teamLabel = team === 0 ? "甲队" : team === 1 ? "乙队" : "";
+    return '<tr' + (room.losers.includes(seat) ? ' class="loser"' : '') +
+      (teamLabel ? ' data-team="' + team + '"' : '') + '><td>' +
+      (teamLabel ? '<span class="result-team">' + teamLabel + '</span>' : '') +
+      namedSeat(seat) + (entry.label ? " · " + entry.label : "") +
+      '</td><td>' + points(entry.total) + '</td><td>' + points(entry.roundScore) + '</td><td>' +
+      points(room.totals[seat]) + '</td></tr>';
+  }).join("");
   const controls = room.isHost && room.seat >= 0 ? '<button data-action="lobby">返回房间</button><button class="primary" data-action="next">' +
     (lost ? "再开一场" : "下一局") + '</button>' : '<p class="muted">等待房主继续</p>';
   const roundColumn = room.mode === "solo" ? "本局记分" : "本局搭档合计";

@@ -124,6 +124,10 @@ dialog::backdrop{background:#081811b0} dialog li{margin:.65rem 0}
 .table-records{display:flex;gap:.55rem;flex-wrap:wrap}
 .table-records button{font-size:.91rem;padding:.4rem .72rem;min-height:2.6rem}
 .result td:first-child{overflow-wrap:anywhere}
+.result tr[data-team="0"]{--team-color:#96e3c8;background:#1b3932}
+.result tr[data-team="1"]{--team-color:#d2bef9;background:#302d43}
+.result tr[data-team] td:first-child{box-shadow:inset 3px 0 var(--team-color);padding-inline-start:.55rem}
+.result-team{display:inline-block;margin-inline-end:.45rem;color:var(--team-color);font-size:.86rem;font-weight:750;white-space:nowrap}
 .result .loser{color:#ffbcab}
 #records{width:min(42rem,94vw)}
 #records h2{margin-bottom:.55rem}
