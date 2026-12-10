@@ -140,9 +140,10 @@ function renderRecords() {
     recordsContent.innerHTML = '<div class="scoring-records">' + seats.map((_, seat) => {
       const cards = room.scoringPiles?.[seat] ?? [];
       const entries = cards.map(([card, value, multiplier]) => {
-        const score = multiplier ? "变压器 +" + 25 * multiplier + " 或 ×" + multiplier : points(value);
+        const score = multiplier ? "变压器 +" + 25 * multiplier + " 或 ×" + multiplier : value ? points(value) : "";
         const red = [1,2].includes(Math.floor(card / 13));
-        return '<li class="' + (red ? "red" : "") + '">' + face(card) + ' <span>' + score + '</span></li>';
+        return '<li class="' + (red ? "red" : "") + '">' + face(card) +
+          (score ? ' <span>' + score + '</span>' : '') + '</li>';
       }).join("");
       const total = room.scoringTotals?.[seat] ?? 0;
       return '<section><h3>' + namedSeat(seat) + '</h3><p class="pile-total">本局暂计 ' + points(total) + ' 分</p>' + (entries ?

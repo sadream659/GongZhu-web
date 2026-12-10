@@ -1,4 +1,4 @@
-import { act, advance, DEFAULT_LOSS_LIMIT, ledHistory, legalPlay, points, POWER, score, startHand } from "./game.mjs";
+import { act, advance, DEFAULT_LOSS_LIMIT, ledHistory, legalPlay, points, POWER, score, startHand, suit } from "./game.mjs";
 
 const ROOM = /^[23456789ABCDEFGHJKLMNPQRSTUVWXYZ]{6}$/;
 const MODES = ["solo", "open", "dark"];
@@ -22,6 +22,8 @@ function playerView(room, code, seat, participant) {
   const lobby = game.phase === "lobby";
   const dealing = game.phase === "deal";
   const hand = lobby || dealing ? [] : game.hands[seat];
+  const piles = game.piles ?? [];
+  const showLowHearts = piles.filter(pile => pile.some(card => suit(card) === 1)).length <= 1;
   return {
     code, seat, host: room.players.findIndex(p => p?.token === room.hostToken), isHost: participant.token === room.hostToken,
     nickname: participant.nickname ?? "", names: (!lobby && game.names) || room.players.map(p => p?.nickname ?? ""),
@@ -37,10 +39,12 @@ function playerView(room, code, seat, participant) {
     legal: seat === game.turn && game.phase === "play" ? legalPlay(game, seat) : [],
     result: game.result, losers: game.losers,
     previousTrick: game.previousTrick ?? null,
-    scoringTotals: (game.piles ?? []).map(pile => score(pile, game.shown).total),
-    scoringPiles: (game.piles ?? []).map(pile => pile.flatMap(card => {
+    scoringTotals: piles.map(pile => score(pile, game.shown).total),
+    scoringPiles: piles.map(pile => pile.flatMap(card => {
+      if (card === POWER) return [[card, 0, Object.hasOwn(game.shown, POWER) ? 4 : 2]];
       const value = points(card, game.shown);
-      return card === POWER ? [[card,0,Object.hasOwn(game.shown, POWER) ? 4 : 2]] : value ? [[card,value]] : [];
+      const lowHeart = suit(card) === 1 && card % 13 < 3;
+      return value || (showLowHearts && lowHeart) ? [[card, value]] : [];
     }).sort(([a], [b]) => b % 13 - a % 13 || a - b)),
   };
 }
