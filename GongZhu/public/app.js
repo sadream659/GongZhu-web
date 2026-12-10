@@ -13,7 +13,7 @@ const chatBubbles = new Map();
 const CHAT_BUBBLE_DURATION = 5000;
 const seats = ["南家", "东家", "北家", "西家"];
 const names = {solo:"个人赛", open:"明伙伴", dark:"暗伙伴"};
-const modes = {solo:"四个座位各自计分。", open:"南北一队，东西一队，按队累计分数。", dark:"庄家叫一张牌确定搭档，各自累计个人分。"};
+const modes = {solo:"四个座位各自计分。", open:"南北一队，东西一队，按队累计分数。", dark:"庄家叫牌确定搭档。每局合计搭档得分，分别记入两人的个人累计。"};
 const suits = ["♠","♥","♦","♣"];
 const suitOrder = [0,1,3,2];
 const ranks = ["2","3","4","5","6","7","8","9","10","J","Q","K","A"];
@@ -334,8 +334,9 @@ function result() {
     points(room.totals[seat]) + '</td></tr>').join("");
   const controls = room.isHost && room.seat >= 0 ? '<button data-action="lobby">返回房间</button><button class="primary" data-action="next">' +
     (lost ? "再开一场" : "下一局") + '</button>' : '<p class="muted">等待房主继续</p>';
+  const roundColumn = room.mode === "solo" ? "本局记分" : "本局搭档合计";
   return scoreBar() + recordButtons() + '<section class="result"><h1>' + (lost ? "全场结算" : "第 " + room.round + " 局结算") +
-    '</h1><p>' + summary + '</p><table><thead><tr><th>座位</th><th>个人得分</th><th>本局记分</th><th>累计</th></tr></thead><tbody>' +
+    '</h1><p>' + summary + '</p><table><thead><tr><th>座位</th><th>个人得分</th><th>' + roundColumn + '</th><th>累计</th></tr></thead><tbody>' +
     rows + '</tbody></table><div class="actions">' + controls + '</div></section>';
 }
 
