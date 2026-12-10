@@ -5,7 +5,7 @@ const recordsTitle = document.querySelector("#records-title");
 const recordsContent = document.querySelector("#records-content");
 const seats = ["南家", "东家", "北家", "西家"];
 const names = {solo:"个人赛", open:"明伙伴", dark:"暗伙伴"};
-const modes = {solo:"四个座位各自计分。", open:"南北一队，东西一队。", dark:"庄家叫一张牌，持有者成为暗伙伴。"};
+const modes = {solo:"四个座位各自计分。", open:"南北一队，东西一队，按队累计分数。", dark:"庄家叫一张牌确定搭档，各自累计个人分。"};
 const suits = ["♠","♥","♦","♣"];
 const suitOrder = [0,1,3,2];
 const ranks = ["2","3","4","5","6","7","8","9","10","J","Q","K","A"];
@@ -57,7 +57,7 @@ function cardMarkup(card, {action, disabled = false, picked = false, small = fal
     center = (sideRows[number] || []).flatMap(row => [pip(35,row),pip(65,row)]).join("") +
       (centerRows[number] || []).map(row => pip(50,row)).join("");
   }
-  const cls = "card" + color + (picked ? " selected" : "") + (locked ? " locked" : "");
+  const cls = "card" + color + (picked ? " selected" : "") + (locked ? " locked" : "") + (disabled && !action ? " unavailable" : "");
   if (!action) return '<span class="' + cls + '" aria-label="' + face(card) + '">' + corner + center + corner + '</span>';
   const mark = locked ? '<span class="locked-mark" aria-hidden="true">亮</span>' : "";
   return '<button type="button" class="' + cls + '" aria-label="' + face(card) +
@@ -77,7 +77,7 @@ function home() {
   const tabs = Object.entries(names).map(([key, text]) => '<button data-action="mode" data-mode="' + key +
     '" aria-pressed="' + (mode === key) + '">' + text + '</button>').join("");
   return '<section class="lobby"><div class="hero"><h1>拱猪</h1><p>一副牌，四个座位</p><div class="fan">' + fan +
-    '</div></div><div class="entry"><h2>开桌</h2><div><p>选择玩法</p><div class="modes">' + tabs +
+    '</div><div class="home-credits"><span>作者：sadream659</span><span>特别鸣谢：菊温</span></div></div><div class="entry"><h2>开桌</h2><div><p>选择玩法</p><div class="modes">' + tabs +
     '</div></div><p class="muted">' + modes[mode] + '</p><button class="primary" data-action="create">创建联机房</button>' +
     '<form id="join" class="join"><label for="code">已有房间号</label><div class="form-row"><input id="code" name="code" maxlength="6" value="' +
     roomInput + '" placeholder="输入 6 位房间号" required autocomplete="off" spellcheck="false"><button>加入房间</button></div></form></div></section>';
@@ -144,9 +144,10 @@ function renderRecords() {
         const red = [1,2].includes(Math.floor(card / 13));
         return '<li class="' + (red ? "red" : "") + '">' + face(card) + ' <span>' + score + '</span></li>';
       }).join("");
-      return '<section><h3>' + namedSeat(seat) + '</h3>' + (entries ?
+      const total = room.scoringTotals?.[seat] ?? 0;
+      return '<section><h3>' + namedSeat(seat) + '</h3><p class="pile-total">本局暂计 ' + points(total) + ' 分</p>' + (entries ?
         '<ul>' + entries + '</ul>' : '<p class="muted">暂无分牌</p>') + '</section>';
-    }).join("") + '</div><p class="muted">牌面分已计入亮牌倍数。全红、大满贯和变压器按最终收牌结算。</p>';
+    }).join("") + '</div><p class="muted">分牌按点数从大到小排列。暂计分按目前收牌结算，随收牌更新。</p>';
   }
 }
 
@@ -165,9 +166,15 @@ function board() {
     (room.phase === "trick" && seat === room.lastWinner ? " won" : "") +
     (card === animatedCard ? " arriving" : "") + '" data-seat="' + seat + '" data-position="' + positionOf(seat) + '">' +
     cardMarkup(card) + '</div>').join("");
-  const history = room.shown.map(([card, seat]) =>
-    namedSeat(seat) + " " + face(Number(card)) + (Number(card) === room.autoShown ? "（自动亮）" : "")).join("　");
-  const called = room.called == null ? "" : "　　叫牌 " + face(room.called);
+  const history = seats.map((_, seat) => {
+    const shown = room.shown.filter(([, owner]) => owner === seat).map(([card]) => {
+      const number = Number(card);
+      const automatic = number === room.autoShown;
+      return '<span class="revealed-card">' + face(number) + (automatic ? ' <small>自动</small>' : '') + '</span>';
+    }).join("");
+    return shown ? '<span class="reveal-seat"><strong>' + namedSeat(seat) + '</strong>' + shown + '</span>' : "";
+  }).join("");
+  const called = room.called == null ? "" : '<span class="reveal-call">叫牌 ' + face(room.called) + '</span>';
   let status;
   if (room.phase === "deal") status = "发牌中";
   if (room.phase === "call") status = namedSeat(room.turn) + "叫伙伴";
@@ -175,7 +182,8 @@ function board() {
   if (room.phase === "play") status = "第 " + room.number + " / 13 轮";
   if (room.phase === "trick") status = namedSeat(room.lastWinner) + "拿牌";
   return '<div class="board-head">' + scoreBar() + recordButtons() + '<div class="reveal">第 ' + room.round + ' 局 · ' +
-    names[room.mode] + '　　已亮 ' + (history || "—") + called + '</div></div>' +
+    names[room.mode] + '<div class="reveal-groups"><span>已亮</span>' + (history || '<span>—</span>') +
+    called + '</div></div></div>' +
     '<div class="felt">' + members + laid + '<div class="table-status">' + status + '</div></div>' + handMarkup();
 }
 
@@ -208,7 +216,7 @@ function handMarkup() {
     if (!group.length) return "";
     return '<div class="suit-group">' + group.map(card => cardMarkup(card, {
       action: interactive ? room.phase === "reveal" ? "choose-reveal" : "play" : null,
-      disabled: !set.includes(card), picked: selected.has(card), locked: room.phase === "play" && locked.has(card),
+      disabled: !interactive || !set.includes(card), picked: interactive && selected.has(card), locked: room.phase === "play" && locked.has(card),
     })).join("") + '</div>';
   }).join("");
   const calls = myTurn && room.phase === "call" ? '<div class="suits">' + suits.map((symbol, i) =>

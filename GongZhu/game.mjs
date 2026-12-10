@@ -114,17 +114,18 @@ function nextSeat(seat) {
 
 function finish(game) {
   const individual = game.piles.map(pile => score(pile, game.shown));
+  const teamsScore = game.mode === "open";
   const sumTeam = [0, 0];
-  individual.forEach((item, seat) => sumTeam[game.teams[seat]] += item.total);
+  if (teamsScore) individual.forEach((item, seat) => sumTeam[game.teams[seat]] += item.total);
   game.result = individual.map((item, seat) => {
-    const roundScore = game.mode === "solo" ? item.total : sumTeam[game.teams[seat]];
+    const roundScore = teamsScore ? sumTeam[game.teams[seat]] : item.total;
     game.totals[seat] += roundScore;
     return {...item, roundScore};
   });
   const lowest = Math.min(...game.totals);
   const limit = game.lossLimit ?? DEFAULT_LOSS_LIMIT;
   game.losers = lowest <= -limit ? game.totals.flatMap((total, seat) => total === lowest ? [seat] : []) : [];
-  if (game.mode !== "solo") {
+  if (teamsScore) {
     const losingTeams = new Set(game.losers.map(seat => game.teams[seat]));
     game.losers = game.teams.flatMap((team, seat) => losingTeams.has(team) ? [seat] : []);
   }

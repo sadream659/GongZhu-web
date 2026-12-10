@@ -1,4 +1,4 @@
-import { act, advance, DEFAULT_LOSS_LIMIT, ledHistory, legalPlay, points, POWER, startHand } from "./game.mjs";
+import { act, advance, DEFAULT_LOSS_LIMIT, ledHistory, legalPlay, points, POWER, score, startHand } from "./game.mjs";
 
 const ROOM = /^[23456789ABCDEFGHJKLMNPQRSTUVWXYZ]{6}$/;
 const MODES = ["solo", "open", "dark"];
@@ -37,10 +37,11 @@ function playerView(room, code, seat, participant) {
     legal: seat === game.turn && game.phase === "play" ? legalPlay(game, seat) : [],
     result: game.result, losers: game.losers,
     previousTrick: game.previousTrick ?? null,
+    scoringTotals: (game.piles ?? []).map(pile => score(pile, game.shown).total),
     scoringPiles: (game.piles ?? []).map(pile => pile.flatMap(card => {
       const value = points(card, game.shown);
       return card === POWER ? [[card,0,Object.hasOwn(game.shown, POWER) ? 4 : 2]] : value ? [[card,value]] : [];
-    })),
+    }).sort(([a], [b]) => b % 13 - a % 13 || a - b)),
   };
 }
 
