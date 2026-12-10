@@ -3,6 +3,11 @@ const notice = document.querySelector("#notice");
 const recordsDialog = document.querySelector("#records");
 const recordsTitle = document.querySelector("#records-title");
 const recordsContent = document.querySelector("#records-content");
+const chatPanel = document.querySelector("#chat-panel");
+const chatLog = document.querySelector("#chat-log");
+const chatEmpty = document.querySelector("#chat-empty");
+const chatForm = document.querySelector("#chat-form");
+const chatMessage = document.querySelector("#chat-message");
 const seats = ["南家", "东家", "北家", "西家"];
 const names = {solo:"个人赛", open:"明伙伴", dark:"暗伙伴"};
 const modes = {solo:"四个座位各自计分。", open:"南北一队，东西一队，按队累计分数。", dark:"庄家叫一张牌确定搭档，各自累计个人分。"};
@@ -29,6 +34,7 @@ let animatedCard = null;
 let nicknameDraft = null;
 let limitDraft = null;
 let recordKind = "";
+let chatSeen = 0;
 
 function namedSeat(seat) {
   const name = room.names?.[seat];
@@ -68,7 +74,49 @@ function cardMarkup(card, {action, disabled = false, picked = false, small = fal
 
 function header() {
   const controls = room ? '<button data-action="leave">离开房间</button>' : "";
-  return '<header class="sitehead"><span class="brand"><span class="wordmark">♠</span> 拱猪牌桌</span><div class="actions"><button data-action="rules">玩法</button>' + controls + '</div></header>';
+  const chat = canChat() ? '<button id="chat-toggle" data-action="chat-toggle" aria-controls="chat-panel">聊天</button>' : "";
+  const activeRoom = room && room.phase !== "lobby";
+  const invite = activeRoom ? '<button data-action="invite">复制邀请链接</button>' : "";
+  const spectator = activeRoom && room.seat < 0 ? ' <small class="spectator-label">旁观中</small>' : "";
+  return '<header class="sitehead"><span class="brand"><span class="wordmark">♠</span> 拱猪牌桌' + spectator +
+    '</span><div class="actions"><button data-action="rules">玩法</button>' + chat + invite + controls + '</div></header>';
+}
+
+function canChat() {
+  return room?.seat >= 0 && room.phase !== "lobby";
+}
+
+function renderChat() {
+  if (!canChat()) {
+    chatPanel.hidden = true;
+    return;
+  }
+  const messages = room.chat ?? [];
+  const last = messages.at(-1)?.id ?? 0;
+  const toggle = document.querySelector("#chat-toggle");
+  toggle.setAttribute("aria-expanded", String(!chatPanel.hidden));
+  toggle.textContent = chatPanel.hidden && last > chatSeen ? "聊天 · " + (last - chatSeen) : "聊天";
+  if (chatPanel.hidden) return;
+  chatSeen = Math.max(last, chatSeen);
+  const atBottom = chatLog.scrollHeight - chatLog.scrollTop - chatLog.clientHeight < 24;
+  const first = messages[0]?.id;
+  while (chatLog.firstElementChild && (!first || Number(chatLog.firstElementChild.dataset.id) < first)) {
+    chatLog.firstElementChild.remove();
+  }
+  const rendered = Number(chatLog.lastElementChild?.dataset.id ?? 0);
+  for (const entry of messages) {
+    if (entry.id <= rendered) continue;
+    const line = document.createElement("article");
+    const sender = document.createElement("strong");
+    const text = document.createElement("p");
+    line.dataset.id = entry.id;
+    sender.textContent = seats[entry.seat] + " · " + entry.nickname;
+    text.textContent = entry.message;
+    line.append(sender, text);
+    chatLog.append(line);
+  }
+  chatEmpty.hidden = messages.length > 0;
+  if (atBottom) chatLog.scrollTop = chatLog.scrollHeight;
 }
 
 function home() {
@@ -93,10 +141,10 @@ function waiting() {
       seats[i] + '</strong><span>' + label + '</span></button>';
   }).join("");
   const seated = room.seats.filter(Boolean).length;
-  const ready = room.isHost && room.seat >= 0 && room.waitingCount === 0 && room.missingNames === 0;
+  const ready = room.isHost && room.seat >= 0 && room.missingNames === 0;
   const status = !room.nickname ? "先保存昵称" : room.seat < 0 ? "点一个空座位入座" :
-    room.waitingCount ? "还有 " + room.waitingCount + " 人未入座" : "发牌时空位由人机补齐";
-  const start = !room.isHost ? "等待房主发牌" : !ready ? "等待玩家准备" : "开始发牌";
+    room.waitingCount ? room.waitingCount + " 人未入座，发牌后会旁观" : "发牌时空位由人机补齐";
+  const start = !room.isHost ? "等待房主发牌" : !ready ? "房主入座后可发牌" : "开始发牌";
   const stand = room.seat >= 0 ? '<button data-action="seat" data-card="-1">让出座位</button>' : "";
   const nickname = '<form id="nickname-form" class="room-setting"><label for="nickname">你的昵称</label>' +
     '<div class="form-row"><input id="nickname" maxlength="32" value="' + escapeHTML(nicknameDraft ?? room.nickname) +
@@ -153,7 +201,7 @@ function renderRecords() {
 }
 
 function board() {
-  const positionOf = seat => (seat - room.seat + 4) % 4;
+  const positionOf = seat => (seat - Math.max(0, room.seat) + 4) % 4;
   const members = room.seats.map((human, i) => {
     const active = room.turn === i && ["call","reveal","play"].includes(room.phase);
     const details = [room.seat === i ? "你" : human ? "玩家" : "人机"];
@@ -185,7 +233,8 @@ function board() {
   return '<div class="board-head">' + scoreBar() + recordButtons() + '<div class="reveal">第 ' + room.round + ' 局 · ' +
     names[room.mode] + '<div class="reveal-groups"><span>已亮</span>' + (history || '<span>—</span>') +
     called + '</div></div></div>' +
-    '<div class="felt">' + members + laid + '<div class="table-status">' + status + '</div></div>' + handMarkup();
+    '<div class="felt">' + members + laid + '<div class="table-status">' + status + '</div></div>' +
+    (room.seat < 0 ? '<p class="spectator-note muted">房主返回选座后即可入座。</p>' : handMarkup());
 }
 
 function handMarkup() {
@@ -237,7 +286,7 @@ function result() {
     namedSeat(seat) + (entry.label ? " · " + entry.label : "") +
     '</td><td>' + points(entry.total) + '</td><td>' + points(entry.roundScore) + '</td><td>' +
     points(room.totals[seat]) + '</td></tr>').join("");
-  const controls = room.isHost ? '<button data-action="lobby">返回房间</button><button class="primary" data-action="next">' +
+  const controls = room.isHost && room.seat >= 0 ? '<button data-action="lobby">返回房间</button><button class="primary" data-action="next">' +
     (lost ? "再开一场" : "下一局") + '</button>' : '<p class="muted">等待房主继续</p>';
   return scoreBar() + recordButtons() + '<section class="result"><h1>' + (lost ? "全场结算" : "第 " + room.round + " 局结算") +
     '</h1><p>' + summary + '</p><table><thead><tr><th>座位</th><th>个人得分</th><th>本局记分</th><th>累计</th></tr></thead><tbody>' +
@@ -257,6 +306,7 @@ function render() {
     field?.setSelectionRange(editing[1], editing[2]);
   }
   if (recordsDialog.open) renderRecords();
+  renderChat();
   animatedCard = null;
 }
 
@@ -275,6 +325,10 @@ function receive(payload) {
   }
   if (payload.token) token = payload.token;
   if (!room || room.step !== payload.step || room.phase !== payload.phase) selected.clear();
+  if (room?.code === payload.code && payload.phase !== "lobby" &&
+      (room.chat?.at(-1)?.id ?? 0) > (payload.chat?.at(-1)?.id ?? 0)) {
+    payload.chat = room.chat;
+  }
   const changed = JSON.stringify(room) !== JSON.stringify(payload);
   if (payload.token) delete payload.token;
   room = payload;
@@ -321,6 +375,9 @@ async function command(kind, value) {
 
 function forgetRoom() {
   room = null;
+  chatSeen = 0;
+  chatMessage.value = "";
+  chatLog.replaceChildren();
   nicknameDraft = null;
   limitDraft = null;
   queuedLobbyActions.length = 0;
@@ -328,6 +385,38 @@ function forgetRoom() {
   if (location.hash) history.replaceState(null, "", location.pathname);
   render();
 }
+
+chatForm.addEventListener("submit", async event => {
+  event.preventDefault();
+  if (!canChat()) return;
+  const button = chatForm.querySelector("button");
+  if (button.disabled) return;
+  const draft = chatMessage.value;
+  const message = draft.trim();
+  if (!message || [...message].length > 200) return toast("请输入 1 到 200 个字符的消息。");
+  const code = room.code;
+  const senderToken = token;
+  button.disabled = true;
+  try {
+    const payload = await send("/api/rooms/" + code, {kind:"chat", value:message});
+    if (room?.code !== code || token !== senderToken) return;
+    if (chatMessage.value === draft) chatMessage.value = "";
+    if (canChat() && (payload.chat?.at(-1)?.id ?? 0) > (room.chat?.at(-1)?.id ?? 0)) {
+      room.chat = payload.chat;
+      renderChat();
+    }
+  } catch (error) {
+    if (room?.code === code && token === senderToken) toast(error.message);
+  } finally {
+    button.disabled = false;
+  }
+});
+
+document.querySelector("#chat-close").addEventListener("click", () => {
+  chatPanel.hidden = true;
+  renderChat();
+  document.querySelector("#chat-toggle")?.focus();
+});
 
 async function poll() {
   try {
@@ -370,6 +459,14 @@ app.addEventListener("click", async event => {
   const kind = button.dataset.action;
   const card = Number(button.dataset.card);
   if (kind === "rules") document.querySelector("#rules").showModal();
+  else if (kind === "chat-toggle") {
+    chatPanel.hidden = !chatPanel.hidden;
+    renderChat();
+    if (!chatPanel.hidden) {
+      chatLog.scrollTop = chatLog.scrollHeight;
+      chatMessage.focus({preventScroll: true});
+    }
+  }
   else if (kind === "previous-trick" || kind === "scoring-piles") {
     recordKind = kind;
     renderRecords();

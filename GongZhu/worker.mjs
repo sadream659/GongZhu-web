@@ -6,6 +6,8 @@ const ALPHABET = "23456789ABCDEFGHJKLMNPQRSTUVWXYZ";
 const HEARTBEAT = 15000;
 const SEAT_TIMEOUT = 95000;
 const MAX_BODY = 2048;
+const CHAT_HISTORY_LIMIT = 30;
+const WAITING_LIMIT = 32;
 const response = (body, status = 200) => Response.json(body, {status, headers: {"Cache-Control": "no-store"}});
 const error = (message, status) => response({error: message}, status);
 
@@ -21,7 +23,7 @@ function playerView(room, code, seat, participant) {
   const game = room.game;
   const lobby = game.phase === "lobby";
   const dealing = game.phase === "deal";
-  const hand = lobby || dealing ? [] : game.hands[seat];
+  const hand = lobby || dealing || seat < 0 ? [] : game.hands[seat];
   const piles = game.piles ?? [];
   const showLowHearts = piles.filter(pile => pile.some(card => suit(card) === 1)).length <= 1;
   return {
@@ -39,6 +41,7 @@ function playerView(room, code, seat, participant) {
     legal: seat === game.turn && game.phase === "play" ? legalPlay(game, seat) : [],
     result: game.result, losers: game.losers,
     previousTrick: game.previousTrick ?? null,
+    chat: !lobby && seat >= 0 ? (room.chat ?? []) : [],
     scoringTotals: piles.map(pile => score(pile, game.shown).total),
     scoringPiles: piles.map(pile => pile.flatMap(card => {
       if (card === POWER) return [[card, 0, Object.hasOwn(game.shown, POWER) ? 4 : 2]];
@@ -100,12 +103,13 @@ function seatsAction(room, seat, participant, data, now) {
     if (game.phase === "lobby") game.step++;
     return true;
   }
+  if (seat < 0 && game.phase !== "lobby") return false;
   if (participant.token === room.hostToken) {
     if (data.kind === "mode" && game.phase === "lobby" && MODES.includes(data.value)) {
       game.mode = data.value;
       return true;
     }
-    if (data.kind === "start" && game.phase === "lobby" && seat >= 0 && !room.waiting.length) {
+    if (data.kind === "start" && game.phase === "lobby" && seat >= 0) {
       game.lossLimit = room.lossLimit ?? DEFAULT_LOSS_LIMIT;
       game.names = room.players.map(p => p?.nickname ?? "");
       startHand(game, now, true);
@@ -143,13 +147,28 @@ async function syncRoom(request, db, code, data) {
     }
     changed = updateRoom(room, now) || changed;
     if (joining && !participant) {
-      if (room.game.phase !== "lobby") return error("这一场已经开打，请等房主返回大厅。", 409);
-      if (room.players.filter(Boolean).length + room.waiting.length >= 4) return error("房间已满，已有四位玩家。", 409);
+      if (room.waiting.length >= WAITING_LIMIT) return error("房间的旁观人数已满。", 409);
       participant = player();
       room.waiting.push(participant);
       newToken = participant.token;
       assignHost(room);
-      room.game.step++;
+      if (room.game.phase === "lobby") room.game.step++;
+      changed = true;
+    } else if (data?.kind === "chat") {
+      if (room.game.phase === "lobby" || seat < 0 || !participant.nickname) {
+        return error("开局后，已入座的玩家可以聊天。", 403);
+      }
+      const message = typeof data.value === "string" ? data.value.trim() : "";
+      if (!message || [...message].length > 200 || /[\p{Cc}\p{Bidi_Control}]/u.test(message)) {
+        return error("请输入 1 到 200 个字符的单行消息。", 400);
+      }
+      if (participant.lastChat != null && now - participant.lastChat < 700) {
+        return error("消息发得太快了，请稍等再发。", 429);
+      }
+      const chat = room.chat ??= [];
+      chat.push({id: (chat.at(-1)?.id ?? 0) + 1, seat, nickname: participant.nickname, message});
+      if (chat.length > CHAT_HISTORY_LIMIT) chat.shift();
+      participant.lastChat = now;
       changed = true;
     } else if (data?.kind === "nickname") {
       if (room.game.phase !== "lobby") return error("发牌后暂时不能改昵称。", 409);
@@ -189,8 +208,8 @@ async function syncRoom(request, db, code, data) {
       }
     } else if (data && !joining) {
       if (data.kind === "start" && participant.token === room.hostToken && room.game.phase === "lobby" &&
-          (seat < 0 || room.waiting.length || room.players.some(p => p && !p.nickname))) {
-        return error("请等房间内的玩家填好昵称并选座后再发牌。", 409);
+          (seat < 0 || room.players.some(p => p && !p.nickname))) {
+        return error("房主入座后即可发牌，未入座的玩家会进入旁观。", 409);
       }
       if (!seatsAction(room, seat, participant, data, now)) return error("这一步已经变化，请按牌桌当前提示操作。", 409);
       changed = true;

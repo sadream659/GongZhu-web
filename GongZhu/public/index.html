@@ -8,7 +8,18 @@
   <link rel="stylesheet" href="/style.css">
 </head>
 <body>
-  <div id="app"></div>
+  <div id="table-layout">
+    <div id="app"></div>
+    <aside id="chat-panel" aria-labelledby="chat-title" hidden>
+      <div class="chat-head"><h2 id="chat-title">牌桌聊天</h2><button id="chat-close" type="button">收起</button></div>
+      <div id="chat-log" role="log" aria-label="聊天消息"></div>
+      <p id="chat-empty" class="muted">还没有消息。</p>
+      <form id="chat-form" class="form-row">
+        <input id="chat-message" aria-label="聊天消息" placeholder="发条消息给同桌玩家" autocomplete="off" required>
+        <button type="submit" class="primary">发送</button>
+      </form>
+    </aside>
+  </div>
   <p class="toast" id="notice" role="status" hidden></p>
   <dialog id="rules">
     <h2>玩法</h2>

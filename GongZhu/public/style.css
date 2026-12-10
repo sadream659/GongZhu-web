@@ -15,6 +15,8 @@ h2{font-size:1.35rem}
 .sitehead{display:flex;align-items:center;justify-content:space-between;gap:1rem;margin-bottom:1rem;flex-wrap:wrap}
 .brand{font-size:1.7rem;font-weight:750;letter-spacing:.07em}
 .wordmark{color:var(--gold)}
+.spectator-label{display:inline-block;margin-inline-start:.35rem;padding:.15rem .45rem;border:1px solid var(--edge);border-radius:.35rem;color:var(--gold);font-size:.9rem;letter-spacing:normal;vertical-align:middle}
+.spectator-note{margin-top:.7rem}
 .lobby{min-height:min(85vh,48rem);display:grid;grid-template-columns:minmax(0,.84fr) minmax(0,1.16fr);overflow:hidden;border:1px solid var(--edge);border-radius:1.3rem;box-shadow:0 1.5rem 4rem #07161065}
 .hero{background:radial-gradient(ellipse at 55% 55%,#2c5a46,#15362d);padding:clamp(1.5rem,5vw,5rem) clamp(1.25rem,3.9vw,3.4rem);display:flex;flex-direction:column;justify-content:center;position:relative}
 .hero:after{content:"";position:absolute;inset:1rem;border:1px solid #8fae835c;border-radius:.75rem;pointer-events:none}
@@ -127,3 +129,20 @@ dialog::backdrop{background:#081811b0} dialog li{margin:.65rem 0}
 .scoring-records li{margin:0;background:var(--paper);color:#243039;border-radius:.3rem;padding:.18rem .35rem;font-weight:700}
 .scoring-records .red{color:var(--red)}
 .scoring-records li span{font-size:.82rem;font-weight:500;color:#4c4940}
+
+#chat-panel{position:fixed;z-index:4;top:4.8rem;right:.75rem;width:min(22rem,calc(100% - 1.5rem));padding:.85rem;background:var(--panel);border:1px solid var(--edge);border-radius:.85rem;box-shadow:0 .75rem 2rem #081a14ad}
+.chat-head{display:flex;align-items:center;justify-content:space-between;gap:.75rem;margin-bottom:.65rem}
+.chat-head h2{font-size:1.05rem}
+#chat-log{display:grid;gap:.5rem;max-height:min(35dvh,22rem);overflow-y:auto;overscroll-behavior:contain}
+#chat-log article{min-width:0;padding:.45rem .55rem;background:#10251f;border-radius:.45rem;overflow-wrap:anywhere}
+#chat-log strong{color:var(--gold);font-size:.82rem}
+#chat-log p{white-space:pre-wrap}
+#chat-empty{margin:.25rem 0 .5rem}
+#chat-form{margin-top:.65rem}
+#chat-form input{flex:1 1 0;text-transform:none;letter-spacing:normal}
+#chat-form button{flex:none}
+@media(min-width:78rem){
+  #table-layout:has(#chat-panel:not([hidden])){display:grid;grid-template-columns:minmax(0,1fr) 20rem;align-items:start;max-width:95rem;margin:auto}
+  #chat-panel{position:sticky;top:1rem;width:auto;margin:5rem 1.15rem 1.15rem 0;box-shadow:none}
+  #chat-log{max-height:min(55dvh,32rem)}
+}
