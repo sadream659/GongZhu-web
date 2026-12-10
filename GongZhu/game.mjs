@@ -15,14 +15,46 @@ export function shuffle(cards) {
   return cards;
 }
 
-export function legal(hand, trick, blocked = {}) {
-  const available = hand.filter(card => !Object.hasOwn(blocked, card));
-  const following = trick.length ? available.filter(card => suit(card) === suit(trick[0][1])) : [];
-  return following.length ? following : available;
+export function legal(hand, trick, shown = {}, ledSuits = []) {
+  if (!trick.length) {
+    const leads = hand.filter(card => !Object.hasOwn(shown, card) || ledSuits.includes(suit(card)));
+    return leads.length ? leads : [...hand];
+  }
+  const lead = suit(trick[0][1]);
+  const following = hand.filter(card => suit(card) === lead);
+  if (!following.length) return [...hand];
+  if (following.length === 1 || ledSuits.includes(lead)) return following;
+  return following.filter(card => !Object.hasOwn(shown, card));
+}
+
+export function ledHistory(game) {
+  if (game.ledSuits) return game.ledSuits;
+  const seen = new Set();
+  for (const pile of game.piles ?? []) {
+    for (let offset = 0; offset < pile.length; offset += 4) seen.add(suit(pile[offset]));
+  }
+  return [...seen];
 }
 
 export function legalPlay(game, seat = game.turn) {
-  return legal(game.hands[seat], game.trick, game.number === 1 ? game.shown : {});
+  return legal(game.hands[seat], game.trick, game.shown, ledHistory(game));
+}
+
+function addReveals(hands, shown, seat, cards) {
+  let automatic = null;
+  for (const card of cards) {
+    if (Object.hasOwn(shown, card)) continue;
+    shown[card] = seat;
+    if (Object.keys(shown).length === 3) {
+      const missing = SPECIAL.find(special => !Object.hasOwn(shown, special));
+      const holder = hands.findIndex(hand => hand.includes(missing));
+      if (holder >= 0) {
+        shown[missing] = holder;
+        automatic = missing;
+      }
+    }
+  }
+  return automatic;
 }
 
 export function winner(trick) {
@@ -59,7 +91,7 @@ export function startHand(game, now, fresh = false) {
   }
   const deck = shuffle([...DECK]);
   Object.assign(game, {
-    phase: "deal", round: game.round + 1, opening: [...game.totals], shown: {},
+    phase: "deal", round: game.round + 1, opening: [...game.totals], shown: {}, autoShown: null, ledSuits: [],
     dealer: game.nextDealer, turn: game.nextDealer, called: null, publicTeams: false,
     hands: Array.from({length: 4}, (_, seat) => deck.slice(seat * 13, seat * 13 + 13).sort((a, b) => a - b)),
     piles: [[], [], [], []], voids: [[], [], [], []], teams: [0, 1, 0, 1],
@@ -103,18 +135,19 @@ export function act(game, kind, value, now) {
     game.phase = "reveal";
   } else if (kind === "reveal" && game.phase === "reveal" && Array.isArray(value) && value.length <= 4 &&
       value.every(card => SPECIAL.includes(card) && hand.includes(card))) {
-    for (const card of value) game.shown[card] = seat;
+    const automatic = addReveals(game.hands, game.shown, seat, value);
+    if (automatic != null) game.autoShown = automatic;
     game.revealCount += 1;
     game.turn = nextSeat(seat);
     if (game.revealCount === 4) game.phase = "play";
   } else if (kind === "play" && game.phase === "play" && legalPlay(game).includes(value)) {
     const lead = game.trick.length ? suit(game.trick[0][1]) : suit(value);
-    const holdingBlockedSuit = game.number === 1 && hand.some(card => suit(card) === lead && Object.hasOwn(game.shown, card));
-    if (suit(value) !== lead && !holdingBlockedSuit && !game.voids[seat].includes(lead)) game.voids[seat].push(lead);
+    if (suit(value) !== lead && !game.voids[seat].includes(lead)) game.voids[seat].push(lead);
     hand.splice(hand.indexOf(value), 1);
     game.trick.push([seat, value]);
     if (value === game.called) game.publicTeams = true;
     if (game.trick.length === 4) {
+      game.ledSuits = [...new Set([...ledHistory(game), lead])];
       game.lastWinner = winner(game.trick);
       const played = game.trick.map(([, card]) => card);
       game.piles[game.lastWinner].push(...played);
@@ -184,7 +217,7 @@ export function botPlay(game) {
   const own = game.turn;
   const hand = game.hands[own];
   const choices = legalPlay(game);
-  const blocked = game.number === 1 ? game.shown : {};
+  const ledSuits = ledHistory(game);
   if (choices.length === 1) return choices[0];
   const known = new Set([...hand, ...game.piles.flat(), ...game.trick.map(play => play[1])]);
   const unseen = DECK.filter(card => !known.has(card));
@@ -198,7 +231,7 @@ export function botPlay(game) {
     for (const {cards, teams} of samples) {
       const trial = [...game.trick, [own, card]];
       for (let seat = nextSeat(own); trial.length < 4; seat = nextSeat(seat)) {
-        const options = legal(cards[seat], trial, blocked);
+        const options = legal(cards[seat], trial, game.shown, ledSuits);
         let chosen = options[0], best = -Infinity;
         for (const candidate of options) {
           const [taker, value] = trickValue(game, [...trial, [seat, candidate]]);
@@ -211,12 +244,85 @@ export function botPlay(game) {
       utility += side(teams, own, taker) ? value : -value * 0.67;
     }
     utility /= samples.length;
-    const pigInPlay = !known.has(PIG) && !Object.hasOwn(blocked, PIG);
+    const pigInPlay = !known.has(PIG) && (!Object.hasOwn(game.shown, PIG) || ledSuits.includes(0));
     if (game.trick.length === 0 && suit(card) === 0 && card < PIG && pigInPlay) utility += 7;
     utility += (card % 13) * (suit(card) === 0 && card > PIG && pigInPlay ? 0.42 : -0.09);
     if (utility > bestValue) [bestCard, bestValue] = [card, utility];
   }
   return bestCard;
+}
+
+function revealEstimate(game, own, sample, shown, teams, temperament) {
+  const hands = sample.map((hand, seat) => [...(seat === own ? game.hands[own] : hand)]);
+  const piles = [[], [], [], []];
+  const history = [];
+  const pointValues = DECK.map(card => points(card, shown));
+  let lead = game.dealer;
+  for (let round = 0; round < 13; round++) {
+    const trick = [];
+    let highest = -1, taker = lead, leadSuit = -1, trickPoints = 0;
+    for (let i = 0; i < 4; i++) {
+      const seat = (lead + i) % 4;
+      const hand = hands[seat];
+      const options = legal(hand, trick, shown, history);
+      const canDrivePigOut = i === 0 && !hand.includes(PIG) && (history.includes(0) || !Object.hasOwn(shown, PIG));
+      let best = -Infinity, chosen = options[0];
+      for (const card of options) {
+        const takesLead = i === 0 || (suit(card) === leadSuit && card > highest);
+        const expectedTaker = takesLead ? seat : taker;
+        const strength = card % 13;
+        const value = trickPoints + pointValues[card];
+        const capture = side(teams, seat, expectedTaker) ? value : -value * 0.6;
+        const cost = (expectedTaker === seat ? -1 : 0.5) * strength * temperament[seat];
+        const drivePigOut = canDrivePigOut && suit(card) === 0 && card < PIG;
+        const utility = capture * (i === 3 ? 1 : 0.47 + i * 0.13) + cost + (drivePigOut ? 5 : 0);
+        if (utility > best) [best, chosen] = [utility, card];
+      }
+      hand.splice(hand.indexOf(chosen), 1);
+      trick.push([seat, chosen]);
+      if (i === 0) leadSuit = suit(chosen);
+      if (suit(chosen) === leadSuit && chosen > highest) {
+        highest = chosen;
+        taker = seat;
+      }
+      trickPoints += pointValues[chosen];
+    }
+    lead = taker;
+    piles[lead].push(...trick.map(play => play[1]));
+    if (!history.includes(leadSuit)) history.push(leadSuit);
+  }
+  return piles.reduce((sum, pile, seat) =>
+    sum + score(pile, shown).total * (side(teams, own, seat) ? 1 : teams ? -0.55 : -0.22), 0);
+}
+
+export function botReveal(game) {
+  const own = game.turn;
+  const choices = game.hands[own].filter(card => SPECIAL.includes(card) && !Object.hasOwn(game.shown, card));
+  if (!choices.length) return [];
+  const unseen = DECK.filter(card => !game.hands[own].includes(card));
+  const samples = Array.from({length: choices.length > 2 ? 8 : 16}, () => {
+    const hands = simulatedHands(game, own, unseen);
+    const teams = likelyTeams(game, hands, own);
+    const temperament = hands.map(() => 0.37 + Math.random() * 0.71);
+    const baseline = revealEstimate(game, own, hands, game.shown, teams, temperament);
+    return {hands, teams, temperament, baseline};
+  });
+  let best = 5, chosen = [];
+  for (let mask = 1; mask < 2 ** choices.length; mask++) {
+    const selection = choices.filter((_, index) => mask & (1 << index));
+    let gain = 0, wins = 0, losses = 0;
+    for (const {hands, teams, temperament, baseline} of samples) {
+      const shown = {...game.shown};
+      addReveals(hands.map((hand, seat) => seat === own ? game.hands[own] : hand), shown, own, selection);
+      const delta = revealEstimate(game, own, hands, shown, teams, temperament) - baseline;
+      gain += Math.max(-410, Math.min(410, delta));
+      if (delta > 0) wins++;
+      if (delta < 0) losses++;
+    }
+    const benefit = gain / samples.length;
+    if (wins > losses && benefit > best) [best, chosen] = [benefit, selection];
+  }
+  return chosen;
 }
 
 export function advance(game, now, isHuman) {
@@ -236,7 +342,7 @@ export function advance(game, now, isHuman) {
   } else if (!isHuman(game.turn)) {
     const hand = game.hands[game.turn];
     if (game.phase === "call") return act(game, "call", shuffle(DECK.filter(card => !hand.includes(card)))[0], now);
-    if (game.phase === "reveal") return act(game, "reveal", hand.includes(SHEEP) ? [SHEEP] : [], now);
+    if (game.phase === "reveal") return act(game, "reveal", botReveal(game), now);
     if (game.phase === "play") return act(game, "play", botPlay(game), now);
     return false;
   } else return false;

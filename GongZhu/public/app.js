@@ -47,7 +47,7 @@ function cardMarkup(card, {action, disabled = false, picked = false, small = fal
   if (!action) return '<span class="' + cls + '" aria-label="' + face(card) + '">' + corner + center + corner + '</span>';
   const mark = locked ? '<span class="locked-mark" aria-hidden="true">亮</span>' : "";
   return '<button type="button" class="' + cls + '" aria-label="' + face(card) +
-    (locked ? "，已亮，首轮禁出" : "") + '" data-action="' + action +
+    (locked ? "，已亮，该花色首次首引禁出" : "") + '" data-action="' + action +
     '" data-card="' + card + '"' + (disabled ? " disabled" : "") +
     (action === "choose-reveal" ? ' aria-pressed="' + picked + '"' : "") + ">" + corner + center + mark + corner + "</button>";
 }
@@ -99,7 +99,8 @@ function board() {
     (room.phase === "trick" && seat === room.lastWinner ? " won" : "") +
     (card === animatedCard ? " arriving" : "") + '" data-seat="' + seat + '" data-position="' + positionOf(seat) + '">' +
     cardMarkup(card) + '</div>').join("");
-  const history = room.shown.map(([card, seat]) => seats[seat] + " " + face(Number(card))).join("　");
+  const history = room.shown.map(([card, seat]) =>
+    seats[seat] + " " + face(Number(card)) + (Number(card) === room.autoShown ? "（自动亮）" : "")).join("　");
   const called = room.called == null ? "" : "　　叫牌 " + face(room.called);
   let status;
   if (room.phase === "deal") status = "发牌中";
@@ -114,18 +115,23 @@ function board() {
 
 function handMarkup() {
   const myTurn = room.turn === room.seat && ["call","reveal","play"].includes(room.phase);
-  const set = room.phase === "reveal" ? specials : room.legal;
+  const revealed = new Set(room.shown.map(([card]) => Number(card)));
+  const set = room.phase === "reveal" ? specials.filter(card => !revealed.has(card)) : room.legal;
   let instruction = seats[room.turn] + "正在操作";
   if (room.phase === "deal") instruction = "四家抽完牌后开始亮牌";
   if (room.phase === "trick") instruction = seats[room.lastWinner] + "拿下这一轮";
   if (myTurn && room.phase === "call") instruction = "从其他座位持有的牌里选择一张";
   if (myTurn && room.phase === "reveal") instruction = "选牌后确认，也可以跳过";
-  const locked = new Set(room.number === 1 ? room.shown.map(([card]) => Number(card)) : []);
+  const leadSuit = room.trick.length ? Math.floor(room.trick[0][1] / 13) : null;
+  const locked = new Set(room.hand.filter(card => {
+    const suit = Math.floor(card / 13);
+    return !room.legal.includes(card) && revealed.has(card) && !room.ledSuits.includes(suit) && (leadSuit === null || suit === leadSuit);
+  }));
   if (myTurn && room.phase === "play") {
     const lead = room.trick.length ? face(room.trick[0][1])[0] : "";
     instruction = !lead ? "点击一张牌首出" : room.legal.some(card => face(card)[0] === lead) ?
       "请跟 " + lead : "可以垫其他花色";
-    if (room.hand.some(card => locked.has(card))) instruction += " · 亮过的牌首轮禁出";
+    if (locked.size) instruction += " · 亮牌在该花色首次首引时禁出";
   }
   if (room.isPartner) instruction += " · 你是庄家的搭档";
   const reveal = myTurn && room.phase === "reveal" ? '<button class="primary" data-action="reveal">' +

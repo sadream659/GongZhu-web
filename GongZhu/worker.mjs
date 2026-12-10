@@ -1,4 +1,4 @@
-import { act, advance, legalPlay, startHand } from "./game.mjs";
+import { act, advance, ledHistory, legalPlay, startHand } from "./game.mjs";
 
 const ROOM = /^[23456789ABCDEFGHJKLMNPQRSTUVWXYZ]{6}$/;
 const MODES = ["solo", "open", "dark"];
@@ -25,6 +25,7 @@ function playerView(room, code, seat) {
   return {
     code, seat, host: room.host, seats: room.players.map(Boolean), mode: game.mode, phase: game.phase, step: game.step,
     round: game.round, totals: game.totals, opening: game.opening, shown: Object.entries(game.shown || {}),
+    autoShown: game.autoShown ?? null, ledSuits: ledHistory(game),
     dealer: game.dealer, nextDealer: game.nextDealer, turn: game.turn, number: game.number, trick: game.trick, lastWinner: game.lastWinner,
     called: game.called, teams: game.mode === "open" || game.publicTeams || game.phase === "result" ? game.teams : null,
     isPartner: game.called != null && hand.includes(game.called),
