@@ -64,6 +64,16 @@ h2{font-size:1.35rem}
 .seat.active{border-color:var(--gold);color:var(--gold)}
 .seat[data-position="0"]{left:50%;top:91%}.seat[data-position="1"]{left:89%;top:50%}
 .seat[data-position="2"]{left:50%;top:9%}.seat[data-position="3"]{left:11%;top:50%}
+.seat:has(.chat-bubble){z-index:2}
+.chat-bubble{position:absolute;bottom:calc(100% + .45rem);width:max-content;min-width:2.1rem;max-width:clamp(5.5rem,25vw,13rem);padding:.38rem .55rem;border-radius:.55rem;background:var(--paper);color:#243039;font-size:.86rem;font-weight:600;line-height:1.4;text-align:start;box-shadow:0 .25rem .6rem #07161070;pointer-events:none}
+.chat-bubble>span{display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;overflow:hidden;overflow-wrap:anywhere}
+.chat-bubble::after{content:"";position:absolute;top:100%;border:.36rem solid transparent;border-top-color:var(--paper)}
+.seat[data-position="1"] .chat-bubble{right:0}
+.seat[data-position="1"] .chat-bubble::after{right:.6rem}
+.seat[data-position="3"] .chat-bubble{left:0}
+.seat[data-position="3"] .chat-bubble::after{left:.6rem}
+.seat:is([data-position="0"],[data-position="2"]) .chat-bubble{left:calc(100% + .45rem);top:50%;bottom:auto;transform:translateY(-50%)}
+.seat:is([data-position="0"],[data-position="2"]) .chat-bubble::after{top:50%;right:100%;border-top-color:transparent;border-right-color:var(--paper);transform:translateY(-50%)}
 .played[data-position="0"]{left:50%;top:72%;--slide-x:0rem;--slide-y:3.4rem}
 .played[data-position="1"]{left:72%;top:50%;--slide-x:3.4rem;--slide-y:0rem}
 .played[data-position="2"]{left:50%;top:27%;--slide-x:0rem;--slide-y:-3.4rem}
@@ -141,6 +151,7 @@ dialog::backdrop{background:#081811b0} dialog li{margin:.65rem 0}
 #chat-form{margin-top:.65rem}
 #chat-form input{flex:1 1 0;text-transform:none;letter-spacing:normal}
 #chat-form button{flex:none}
+.visually-hidden{position:absolute;width:1px;height:1px;padding:0;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
 @media(min-width:78rem){
   #table-layout:has(#chat-panel:not([hidden])){display:grid;grid-template-columns:minmax(0,1fr) 20rem;align-items:start;max-width:95rem;margin:auto}
   #chat-panel{position:sticky;top:1rem;width:auto;margin:5rem 1.15rem 1.15rem 0;box-shadow:none}

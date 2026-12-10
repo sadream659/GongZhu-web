@@ -8,6 +8,9 @@ const chatLog = document.querySelector("#chat-log");
 const chatEmpty = document.querySelector("#chat-empty");
 const chatForm = document.querySelector("#chat-form");
 const chatMessage = document.querySelector("#chat-message");
+const chatAnnouncement = document.querySelector("#chat-announcement");
+const chatBubbles = new Map();
+const CHAT_BUBBLE_DURATION = 5000;
 const seats = ["南家", "东家", "北家", "西家"];
 const names = {solo:"个人赛", open:"明伙伴", dark:"暗伙伴"};
 const modes = {solo:"四个座位各自计分。", open:"南北一队，东西一队，按队累计分数。", dark:"庄家叫一张牌确定搭档，各自累计个人分。"};
@@ -86,11 +89,54 @@ function canChat() {
   return room?.seat >= 0 && room.phase !== "lobby";
 }
 
+function renderChatBubbles() {
+  for (const seat of app.querySelectorAll(".felt .seat")) {
+    const entry = chatBubbles.get(Number(seat.dataset.seat));
+    let bubble = seat.querySelector(".chat-bubble");
+    if (!entry) {
+      bubble?.remove();
+      continue;
+    }
+    if (!bubble) {
+      bubble = document.createElement("span");
+      bubble.className = "chat-bubble";
+      bubble.setAttribute("aria-hidden", "true");
+      bubble.append(document.createElement("span"));
+      seat.append(bubble);
+    }
+    bubble.firstElementChild.textContent = entry.message;
+  }
+}
+
+function queueChatBubbles(messages, afterId) {
+  const announcements = [];
+  for (const entry of messages) {
+    if (entry.id <= afterId) continue;
+    clearTimeout(chatBubbles.get(entry.seat)?.timer);
+    chatBubbles.set(entry.seat, {
+      message: entry.message,
+      timer: setTimeout(() => {
+        chatBubbles.delete(entry.seat);
+        renderChatBubbles();
+      }, CHAT_BUBBLE_DURATION),
+    });
+    if (chatPanel.hidden) announcements.push(seats[entry.seat] + "：" + entry.message);
+  }
+  if (announcements.length) chatAnnouncement.textContent = announcements.join("。");
+}
+
+function clearChatBubbles() {
+  for (const entry of chatBubbles.values()) clearTimeout(entry.timer);
+  chatBubbles.clear();
+  chatAnnouncement.textContent = "";
+}
+
 function renderChat() {
   if (!canChat()) {
     chatPanel.hidden = true;
     return;
   }
+  renderChatBubbles();
   const messages = room.chat ?? [];
   const last = messages.at(-1)?.id ?? 0;
   const toggle = document.querySelector("#chat-toggle");
@@ -331,7 +377,13 @@ function receive(payload) {
   }
   const changed = JSON.stringify(room) !== JSON.stringify(payload);
   if (payload.token) delete payload.token;
+  const previousRoom = room;
   room = payload;
+  if (previousRoom?.code === room.code && previousRoom.phase !== "lobby" && canChat()) {
+    queueChatBubbles(room.chat ?? [], previousRoom.chat?.at(-1)?.id ?? 0);
+  } else if (chatBubbles.size) {
+    clearChatBubbles();
+  }
   sessionStorage.setItem("gongzhu-seat", JSON.stringify({token, code:room.code}));
   if (changed) render();
 }
@@ -375,6 +427,7 @@ async function command(kind, value) {
 
 function forgetRoom() {
   room = null;
+  clearChatBubbles();
   chatSeen = 0;
   chatMessage.value = "";
   chatLog.replaceChildren();
@@ -402,6 +455,7 @@ chatForm.addEventListener("submit", async event => {
     if (room?.code !== code || token !== senderToken) return;
     if (chatMessage.value === draft) chatMessage.value = "";
     if (canChat() && (payload.chat?.at(-1)?.id ?? 0) > (room.chat?.at(-1)?.id ?? 0)) {
+      queueChatBubbles(payload.chat, room.chat?.at(-1)?.id ?? 0);
       room.chat = payload.chat;
       renderChat();
     }
